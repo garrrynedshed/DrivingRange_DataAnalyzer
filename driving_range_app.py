@@ -1,0 +1,530 @@
+"""Driving Range Analyzer app: import launch-monitor CSV sessions, view the graphs and export a PDF report.
+
+Run with:  python driving_range_app.py
+Keep this file in the same folder as graph_drivingRangeCorrelation.py (the analysis engine) and
+app_interface.py (captions, sizes and layout; edit that file to change how the window looks).
+"""
+import os
+import subprocess
+import sys
+import tkinter as tk
+import tkinter.font as tkfont
+from collections import Counter
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+import app_interface as ui
+from golfer_profiles import DATA_FILE, ENTRIES_FILE, GolferStore
+from golf_physics import BallModel
+from graph_drivingRangeCorrelation import (COMPARE_SECTIONS, SINGLE_SECTIONS, close_figs, club_order,
+                                           collect_csvs, generate_report, load_session, report_figures,
+                                           report_sections, session_fingerprint)
+from shot_replay import ReplayWindow, prepare_shots
+
+TEXT = ui.TEXT
+
+
+def open_file(path):
+    if sys.platform.startswith("win"):
+        os.startfile(path)
+    else:
+        subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(path)], check=False)
+
+
+class GolferDialog(tk.Toplevel):
+    """Asks which golfer the data belongs to, recalls their past entries and records their handedness."""
+
+    def __init__(self, parent, store, suggested="", importing=True):
+        super().__init__(parent)
+        self.store, self.importing, self.result = store, importing, None
+        self.rows, self.shown, self.known = [], None, False
+        d, pad = ui.GOLFER_DIALOG, 12
+        self.title(TEXT["dialog_import_title" if importing else "dialog_profile_title"])
+        self.transient(parent)
+        self.name = tk.StringVar(value=suggested)
+        self.hand = tk.StringVar(value=ui.GOLFER["default"])
+
+        top = ttk.Frame(self)
+        top.pack(fill="x", padx=pad, pady=(pad, 4))
+        ttk.Label(top, text=TEXT["golfer_prompt_label"], foreground=ui.STYLE["heading_color"]).pack(side="left")
+        combo = ttk.Combobox(top, textvariable=self.name, values=store.names(), width=d["combo_width"])
+        combo.pack(side="left", padx=8)
+        combo.bind("<<ComboboxSelected>>", self.refresh)
+        combo.bind("<KeyRelease>", self.refresh)
+        self.info = ttk.Label(self, foreground=ui.STYLE["hint_color"])
+        self.info.pack(anchor="w", padx=pad)
+
+        body = ttk.Frame(self)
+        body.pack(fill="both", expand=True, padx=pad, pady=8)
+        left = ttk.Frame(body)
+        left.pack(side="left", fill="both", expand=True)
+        ttk.Label(left, text=TEXT["past_entries_label" if importing else "past_entries_profile_label"]).pack(anchor="w")
+        box = ttk.Frame(left)
+        box.pack(fill="both", expand=True)
+        self.entries = tk.Listbox(box, height=d["list_rows"], width=d["list_width_chars"], selectmode="extended",
+                                  exportselection=False, activestyle="none")
+        scroll = ttk.Scrollbar(box, command=self.entries.yview)
+        self.entries.config(yscrollcommand=scroll.set)
+        self.entries.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="left", fill="y")
+        hand = ttk.LabelFrame(body, text=TEXT["handedness_label"])
+        hand.pack(side="left", fill="y", padx=(pad, 0))
+        for text, value in ((TEXT["right_label"], "right"), (TEXT["left_label"], "left")):
+            ttk.Radiobutton(hand, text=text, value=value, variable=self.hand).pack(anchor="w", padx=10, pady=4)
+
+        buttons = ttk.Frame(self)
+        buttons.pack(fill="x", padx=pad, pady=(0, pad))
+        ttk.Button(buttons, text=TEXT["cancel_button"], command=self.destroy).pack(side="right")
+        ttk.Button(buttons, text=TEXT["import_button" if importing else "load_button"],
+                   command=self.ok).pack(side="right", padx=6)
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.refresh()
+        combo.focus_set()
+
+    def refresh(self, _event=None):
+        name = self.name.get().strip()
+        if name.casefold() == self.shown:
+            return
+        self.shown = name.casefold()
+        stored = self.store.handedness(name) if name else None
+        entries = self.store.entries(name) if stored else None
+        self.rows = [] if entries is None else entries.sort_values("session_start", ascending=False).to_dict("records")
+        self.entries.delete(0, "end")
+        for r in self.rows:
+            self.entries.insert("end", f"{r['session_start'][:16]}    {r['shots']} shots    {r['clubs']}")
+        self.entries.selection_set(0, "end")
+        if stored:
+            self.hand.set(stored)
+            self.info.config(text=TEXT["golfer_existing"].format(n=len(self.rows)))
+        else:
+            if self.known:
+                self.hand.set(ui.GOLFER["default"])
+            self.info.config(text=TEXT["golfer_new"] if name else TEXT["golfer_hint"])
+        self.known = bool(stored)
+
+    def ok(self):
+        name = self.name.get().strip()
+        if not name:
+            messagebox.showwarning(self.title(), TEXT["golfer_name_required"], parent=self)
+            return
+        if not self.importing and self.store.handedness(name) is None:
+            messagebox.showwarning(self.title(), TEXT["golfer_unknown"], parent=self)
+            return
+        picked = self.rows if not self.importing else [self.rows[i] for i in self.entries.curselection()]
+        self.result = dict(golfer=name, hand=self.hand.get(), entries=[r["session_start"] for r in picked])
+        self.destroy()
+
+
+def ask_golfer(parent, store, suggested="", importing=True):
+    dialog = GolferDialog(parent, store, suggested, importing)
+    dialog.grab_set()
+    parent.wait_window(dialog)
+    return dialog.result
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        win = ui.WINDOW
+        self.title(win["title"])
+        self.geometry(f"{win['width']}x{win['height']}")
+        self.minsize(win["min_width"], win["min_height"])
+        self.resizable(win["resizable"], win["resizable"])
+        self.apply_style()
+        pad = ui.STYLE["padding"]
+        checked = ui.ANALYSES["default_checked"]
+        self.sessions, self.meta, self.count = {}, {}, 0  # keyed by tree item id
+        self.model = None  # golf physics tables, loaded on the first replay
+        self.store = GolferStore(Path(__file__).resolve().parent / ui.STORAGE["folder"], ui.STORAGE["log_file"])
+        self.each = tk.BooleanVar(value=ui.ANALYSES["include_each_default"])
+        self.checks = {k: tk.BooleanVar(value=checked is None or k in checked)
+                       for k in (*SINGLE_SECTIONS, *COMPARE_SECTIONS)}
+        self.status = tk.StringVar(value=TEXT["status_empty"])
+        self.build_menu()
+        ttk.Label(self, textvariable=self.status, relief="sunken", anchor="w").pack(fill="x", side="bottom")
+
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", padx=pad, pady=8)
+        for action, caption in ui.TOOLBAR_BUTTONS:
+            ttk.Button(bar, text=caption, command=getattr(self, action)).pack(side="left", padx=(0, 6))
+
+        cols = [c for c in ui.FILE_LIST["columns"] if c.get("visible", True)]
+        self.ticked = set()  # ids of the sessions (data files) whose box is ticked
+        self.tree = ttk.Treeview(self, columns=["tick", *[c["key"] for c in cols]], show="tree headings",
+                                 selectmode="browse", height=ui.FILE_LIST["visible_rows"])
+        self.tree.heading("#0", text="")
+        self.tree.column("#0", width=ui.FILE_LIST["expander_width"], stretch=False)
+        self.tree.heading("tick", text=ui.FILE_LIST["checkbox_header"], command=self.toggle_all)
+        self.tree.column("tick", width=ui.FILE_LIST["checkbox_width"], anchor="center", stretch=False)
+        for c in cols:
+            self.tree.heading(c["key"], text=c["title"])
+            self.tree.column(c["key"], width=c["width"], anchor="w")
+        self.bold = tkfont.nametofont("TkDefaultFont").copy()
+        self.bold.configure(weight="bold")
+        self.tree.tag_configure("golfer", font=self.bold)
+        self.tree.pack(fill="both", expand=True, padx=pad)
+        self.tree.bind("<Button-1>", self.on_click)
+        self.tree.bind("<space>", lambda _e: self.toggle(self.tree.focus()))
+        self.tree.bind("<Delete>", lambda _e: self.remove_selected())
+        self.tree.bind("<Control-a>", lambda _e: self.select_all() or "break")
+
+        if ui.HINT["visible"]:
+            ttk.Label(self, foreground=ui.STYLE["hint_color"], wraplength=ui.HINT["wraplength"],
+                      text=TEXT["hint"]).pack(fill="x", padx=pad, pady=(8, 0))
+
+        if ui.ANALYSES["visible"]:
+            pick = ttk.LabelFrame(self, text=TEXT["analyses_frame"])
+            pick.pack(fill="x", padx=pad, pady=8)
+            pick.columnconfigure((0, 1), weight=1)
+            for col, (heading, titles) in enumerate(((TEXT["single_heading"], SINGLE_SECTIONS),
+                                                     (TEXT["compare_heading"], COMPARE_SECTIONS))):
+                box = ttk.Frame(pick)
+                box.grid(row=0, column=col, sticky="nw", padx=10, pady=4)
+                ttk.Label(box, text=heading, foreground=ui.STYLE["heading_color"]).pack(anchor="w")
+                for key, title in titles.items():
+                    ttk.Checkbutton(box, text=ui.ANALYSES["captions"].get(key, title),
+                                    variable=self.checks[key]).pack(anchor="w")
+            extras = ttk.Frame(pick)
+            extras.grid(row=1, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 6))
+            ttk.Button(extras, text=TEXT["select_all"], command=lambda: self.set_checks(True)).pack(side="left")
+            ttk.Button(extras, text=TEXT["select_none"], command=lambda: self.set_checks(False)).pack(side="left", padx=6)
+            ttk.Checkbutton(extras, text=TEXT["each_checkbox"], variable=self.each).pack(side="left", padx=12)
+
+        act = ttk.Frame(self)
+        act.pack(fill="x", padx=pad, pady=(0, 8))
+        row = ttk.Frame(act)
+        row.pack(side=ui.ACTION_BUTTONS_ALIGN)
+        for action, caption in ui.ACTION_BUTTONS:
+            ttk.Button(row, text=caption, command=getattr(self, action)).pack(side="left", padx=(0, 6))
+
+    def apply_style(self):
+        font = tkfont.nametofont("TkDefaultFont")
+        if ui.STYLE["font_family"]:
+            font.configure(family=ui.STYLE["font_family"])
+        if ui.STYLE["font_size"]:
+            font.configure(size=ui.STYLE["font_size"])
+
+    def build_menu(self):
+        if not ui.MENU_BAR["visible"]:
+            return
+        bar = tk.Menu(self, tearoff=False)
+        file_menu = tk.Menu(bar, tearoff=False)
+        file_menu.add_command(label=TEXT["menu_add_files"], command=self.add_files)
+        file_menu.add_command(label=TEXT["menu_add_folder"], command=self.add_folder)
+        file_menu.add_command(label=TEXT["menu_open_profile"], command=self.open_profile)
+        file_menu.add_command(label=TEXT["menu_replay"], command=self.replay)
+        file_menu.add_separator()
+        file_menu.add_command(label=TEXT["menu_exit"], command=self.destroy)
+        options = tk.Menu(bar, tearoff=False)
+        options.add_checkbutton(label=TEXT["each_checkbox"], variable=self.each)
+        options.add_separator()
+        options.add_command(label=TEXT["menu_tick_analyses"], command=lambda: self.set_checks(True))
+        options.add_command(label=TEXT["menu_untick_analyses"], command=lambda: self.set_checks(False))
+        bar.add_cascade(label=TEXT["menu_file"], menu=file_menu)
+        bar.add_cascade(label=TEXT["menu_options"], menu=options)
+        bar.add_command(label=TEXT["menu_help"], command=self.show_about)  # a plain button, no drop-down
+        self.config(menu=bar)
+
+    def show_about(self):
+        win = tk.Toplevel(self)
+        win.title(TEXT["about_title"])
+        win.resizable(False, False)
+        win.transient(self)
+        pad = ui.ABOUT["padding"]
+        head = tkfont.nametofont("TkDefaultFont").copy()
+        head.configure(weight="bold", size=abs(head.cget("size")) + 4)
+        ttk.Label(win, text=TEXT["about_heading"], font=head,
+                  foreground=ui.STYLE["heading_color"]).pack(anchor="w", padx=pad, pady=(pad, 6))
+        ttk.Label(win, text=TEXT["about_text"], wraplength=ui.ABOUT["wraplength"],
+                  justify="left").pack(anchor="w", padx=pad)
+        ttk.Button(win, text=TEXT["about_close"], command=win.destroy).pack(anchor="e", padx=pad, pady=pad)
+
+    def set_checks(self, value):
+        for v in self.checks.values():
+            v.set(value)
+
+    def add_files(self):
+        paths = filedialog.askopenfilenames(title=TEXT["dialog_add_files"],
+                                            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
+        if paths:
+            self.import_paths(paths)
+
+    def add_folder(self):
+        folder = filedialog.askdirectory(title=TEXT["dialog_add_folder"])
+        if folder:
+            self.import_paths([folder])
+
+    def import_paths(self, paths):
+        """Reads the files, asks which golfer they belong to, stores them in that golfer's profile and lists them."""
+        found, skipped, recorded = [], [], []
+        for f in collect_csvs(paths, ignore=(ENTRIES_FILE, DATA_FILE, ui.STORAGE["log_file"])):
+            try:
+                found.append((f, load_session(f)))
+            except (ValueError, OSError) as e:
+                skipped.append(f"{f.name}: {e}")
+        if found:
+            suggested = Counter(d.player.iloc[0] for _, d in found).most_common(1)[0][0]
+            choice = ask_golfer(self, self.store, suggested)
+            if not choice:
+                return
+            golfer = self.store.ensure_golfer(choice["golfer"], choice["hand"])[0]
+            added = 0
+            for f, df in found:
+                hit = self.store.recorded(session_fingerprint(df))  # the same readings, whatever the file is called
+                if hit and hit["golfer"].casefold() != golfer.casefold():
+                    recorded.append(TEXT["recorded_elsewhere"].format(file=f.name, golfer=hit["golfer"],
+                                                                      start=hit["session_start"][:16]))
+                    continue
+                reason = self.add_session(df, f, golfer, choice["hand"], save=hit is None)
+                if hit:
+                    recorded.append(TEXT["recorded_here"].format(file=f.name, golfer=golfer,
+                                                                 start=hit["session_start"][:16]))
+                if reason is None:
+                    added += 1
+                elif not hit:
+                    skipped.append(f"{f.name}: {reason}")
+            added += self.load_entries(golfer, choice)
+            self.status.set(TEXT["status_imported"].format(golfer=golfer, n=added))
+        if recorded:
+            messagebox.showinfo(TEXT["recorded_title"], "\n".join(recorded[:15]))
+        if skipped:
+            messagebox.showwarning(TEXT["skipped_title"], "\n".join(skipped[:15]))
+
+    def add_session(self, df, path, golfer, hand, save=True):
+        """Lists one session (saving it to the golfer's profile if asked); returns why it was skipped, or None."""
+        key = (df.date.min(), len(df))
+        if any((d.date.min(), len(d)) == key for d in self.sessions.values()):
+            return TEXT["skip_duplicate"]
+        if save:
+            self.store.save_entry(golfer, hand, path)
+        df = df.assign(player=golfer, lefty=hand == "left")
+        node = self.golfer_node(golfer)
+        for other in self.tree.get_children(node):  # a changed handedness applies to the golfer's other sessions
+            if self.meta[other]["hand"] != hand:
+                self.meta[other]["hand"] = hand
+                self.sessions[other] = self.sessions[other].assign(lefty=hand == "left")
+        iid = f"s{self.count}"
+        self.count += 1
+        self.sessions[iid], self.meta[iid] = df, dict(golfer=golfer, hand=hand)
+        values = dict(tick=ui.CHECKBOX["off"], name=df["source"].iloc[0], date=f"{df.date.min():%Y-%m-%d %H:%M}",
+                      shots=len(df), clubs=", ".join(club_order(df)))
+        self.tree.insert(node, "end", iid=iid, values=[values.get(c, "") for c in self.tree["columns"]])
+        self.refresh_node(node)
+        self.show_entries()
+        return None
+
+    def golfer_node(self, golfer):
+        iid = f"g:{golfer.casefold()}"
+        if not self.tree.exists(iid):
+            self.tree.insert("", "end", iid=iid, tags=("golfer",))
+        return iid
+
+    def refresh_node(self, node):
+        """Re-summarises a golfer profile row from its data files; removes the row when it has none."""
+        kids = self.tree.get_children(node)
+        if not kids:
+            self.tree.delete(node)
+            return
+        ticked = sum(k in self.ticked for k in kids)
+        box = ui.CHECKBOX["on" if ticked == len(kids) else "partial" if ticked else "off"]
+        hand = self.meta[kids[0]]["hand"]
+        values = dict(tick=box, name=self.meta[kids[0]]["golfer"], date=TEXT["profile_sessions"].format(n=len(kids)),
+                      hand=TEXT["left_label" if hand == "left" else "right_label"],
+                      shots=sum(len(self.sessions[k]) for k in kids),
+                      clubs=", ".join(sorted({c for k in kids for c in self.sessions[k].club.unique()})))
+        self.tree.item(node, values=[values.get(c, "") for c in self.tree["columns"]])
+
+    def show_entries(self):
+        """Expands a golfer profile when it is the only one listed or the only one with selected files."""
+        nodes = self.tree.get_children()
+        active = [n for n in nodes if any(k in self.ticked for k in self.tree.get_children(n))]
+        for node in (nodes if len(nodes) == 1 else active if len(active) == 1 else []):
+            self.tree.item(node, open=True)
+
+    def load_entries(self, golfer, choice):
+        """Lists the past entries picked in the golfer dialog; returns how many were added."""
+        added = 0
+        for df in self.store.load_sessions(golfer, choice["entries"]):
+            if self.add_session(df, None, golfer, choice["hand"], save=False) is None:
+                added += 1
+        return added
+
+    def open_profile(self):
+        if not self.store.names():
+            messagebox.showinfo(TEXT["no_profiles_title"], TEXT["no_profiles_message"])
+            return
+        choice = ask_golfer(self, self.store, importing=False)
+        if choice:
+            golfer = self.store.ensure_golfer(choice["golfer"], choice["hand"])[0]
+            self.status.set(TEXT["status_imported"].format(golfer=golfer, n=self.load_entries(golfer, choice)))
+
+    def set_ticked(self, iid, on):
+        self.ticked.add(iid) if on else self.ticked.discard(iid)
+        self.tree.set(iid, "tick", ui.CHECKBOX["on" if on else "off"])
+        self.refresh_node(self.tree.parent(iid))
+
+    def all_sessions(self):
+        return [k for node in self.tree.get_children() for k in self.tree.get_children(node)]
+
+    def toggle(self, iid):
+        if not iid:
+            return
+        if self.tree.parent(iid) == "":  # a golfer profile row selects or clears all of its files
+            kids = self.tree.get_children(iid)
+            on = not all(k in self.ticked for k in kids)
+            for k in kids:
+                self.set_ticked(k, on)
+        else:
+            self.set_ticked(iid, iid not in self.ticked)
+        self.show_entries()
+
+    def on_click(self, event):
+        if self.tree.identify_region(event.x, event.y) == "cell" and self.tree.identify_column(event.x) == "#1":
+            self.toggle(self.tree.identify_row(event.y))
+
+    def toggle_all(self):
+        ids = self.all_sessions()
+        on = len(self.ticked) < len(ids)
+        for iid in ids:
+            self.set_ticked(iid, on)
+        self.show_entries()
+
+    def select_all(self):
+        for iid in self.all_sessions():
+            self.set_ticked(iid, True)
+        self.show_entries()
+
+    def select_none(self):
+        for iid in self.all_sessions():
+            self.set_ticked(iid, False)
+
+    def ticked_ids(self):
+        return [i for i in self.all_sessions() if i in self.ticked]
+
+    def remove_selected(self):
+        chosen = self.ticked_ids()
+        if not chosen:
+            self.status.set(TEXT["status_nothing_selected"])
+            return
+        for iid in chosen:
+            node = self.tree.parent(iid)
+            self.tree.delete(iid)
+            self.ticked.discard(iid)
+            self.sessions.pop(iid), self.meta.pop(iid)
+            if self.tree.exists(node):
+                self.refresh_node(node)
+        self.status.set(TEXT["status_removed"].format(removed=len(chosen), n=len(self.sessions)))
+
+    def clear(self):
+        self.tree.delete(*self.tree.get_children())
+        self.ticked.clear()
+        self.sessions.clear()
+        self.meta.clear()
+        self.status.set(TEXT["status_empty"])
+
+    def options(self):
+        """Collects the sessions and choices shared by the report and the viewer; None if unusable."""
+        iids = self.ticked_ids() or self.all_sessions()
+        if not iids:
+            messagebox.showinfo(TEXT["no_sessions_title"], TEXT["no_sessions_message"])
+            return None
+        opts = dict(sessions=[self.sessions[i] for i in iids],
+                    analyses=[k for k, v in self.checks.items() if v.get()], include_each=self.each.get())
+        try:
+            report_sections(len(opts["sessions"]), opts["analyses"], opts["include_each"])
+        except ValueError as e:
+            messagebox.showinfo(TEXT["nothing_title"], str(e))
+            return None
+        return opts
+
+    def guarded(self, message, action):
+        self.config(cursor="watch")
+        self.status.set(message)
+        self.update_idletasks()
+        try:
+            return action()
+        except Exception as e:  # surfaced to the user instead of dying silently in a Tk callback
+            self.status.set(TEXT["status_failed"])
+            messagebox.showerror(TEXT["error_title"], str(e))
+            return None
+        finally:
+            self.config(cursor="")
+
+    def replay(self):
+        iids = self.ticked_ids() or self.all_sessions()
+        if not iids:
+            messagebox.showinfo(TEXT["no_sessions_title"], TEXT["no_sessions_message"])
+            return
+
+        def build():
+            if self.model is None:
+                self.model = BallModel(Path(__file__).resolve().parent / ui.REPLAY["physics_folder"])
+            return prepare_shots([self.sessions[i] for i in iids])
+
+        built = self.guarded(TEXT["status_building_replay"], build)
+        if built is None:
+            return
+        shots, skipped = built
+        if shots.empty:
+            messagebox.showinfo(TEXT["nothing_title"], TEXT["replay_no_shots"])
+        else:
+            self.status.set(TEXT["status_loaded"].format(n=len(iids)))
+            ReplayWindow(self, shots, self.model, skipped)
+
+    def view(self):
+        opts = self.options()
+        if opts:
+            items = self.guarded(TEXT["status_building_graphs"], lambda: report_figures(**opts))
+            if items:
+                self.status.set(TEXT["status_graphs_ready"].format(n=len(items)))
+                self.show_graphs(items)
+
+    def show_graphs(self, items):
+        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+
+        win = tk.Toplevel(self)
+        win.title(TEXT["viewer_title"])
+        win.geometry(f"{ui.VIEWER['width']}x{ui.VIEWER['height']}")
+        side = ttk.Frame(win)
+        side.pack(side="left", fill="y", padx=(10, 0), pady=10)
+        ttk.Label(side, text=TEXT["viewer_list_label"]).pack(anchor="w")
+        menu = tk.Listbox(side, width=ui.VIEWER["list_width_chars"], exportselection=False, activestyle="none")
+        menu.pack(fill="y", expand=True)
+        menu.insert("end", *[label for label, _ in items])
+        view = ttk.Frame(win)
+        view.pack(side="left", fill="both", expand=True, padx=10, pady=10)
+
+        def show(_event=None):
+            sel = menu.curselection()
+            if not sel:
+                return
+            for w in view.winfo_children():
+                w.destroy()
+            canvas = FigureCanvasTkAgg(items[sel[0]][1], master=view)
+            NavigationToolbar2Tk(canvas, view).update()
+            canvas.get_tk_widget().pack(side="top", fill="both", expand=True)
+            canvas.draw()
+
+        def close():
+            close_figs(items)
+            win.destroy()
+
+        menu.bind("<<ListboxSelect>>", show)
+        win.protocol("WM_DELETE_WINDOW", close)
+        menu.selection_set(0)
+        show()
+
+    def generate(self):
+        opts = self.options()
+        if not opts:
+            return
+        out = filedialog.asksaveasfilename(defaultextension=".pdf", filetypes=[("PDF", "*.pdf")],
+                                           initialfile=TEXT["default_pdf_name"])
+        if out and self.guarded(TEXT["status_building_report"], lambda: generate_report(out=out, **opts)):
+            self.status.set(TEXT["status_saved"].format(path=out))
+            if messagebox.askyesno(TEXT["report_ready_title"], TEXT["report_ready_message"]):
+                open_file(out)
+
+
+if __name__ == "__main__":
+    App().mainloop()
