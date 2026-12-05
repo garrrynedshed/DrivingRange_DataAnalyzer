@@ -210,4 +210,47 @@ TEXT = dict(
     status_building_report="Building report...",
     status_saved="Report saved: {path}",
     status_failed="Failed.",
+    menu_design="Design",
+    menu_figma_link="Link Figma design...",
+    menu_figma_sync="Sync from Figma",
+    menu_figma_open="Open design in Figma",
+    menu_figma_reset="Remove Figma design",
+    figma_title="Figma design",
+    figma_link_prompt="Paste the link to the Figma design file:",
+    figma_token_prompt=("Figma personal access token (Figma > Settings > Security). It is used for this sync "
+                        "only and is not saved:"),
+    figma_no_link="Link a Figma design first (Design > Link Figma design).",
+    figma_synced="{n} setting(s) updated from Figma. Restart the app to see the new design.",
+    figma_skipped="Layers that were skipped:",
+    figma_reset_done="The Figma design was removed. Restart the app to return to the default design.",
+    status_figma="Syncing the design from Figma...",
 )
+
+# ----------------------------------------------------------------------------- Figma design link
+# Name Figma layers "ui:SECTION.setting" (for example ui:STYLE.heading_color or ui:TEXT.menu_file) and use
+# Design > Sync from Figma. The values are saved to the overrides file below and win over the values above.
+FIGMA = dict(
+    file_key="",                        # filled in by Design > Link Figma design
+    layer_prefix="ui:",
+    overrides_file="figma_overrides.json",
+)
+
+
+def _apply_figma_overrides():
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).with_name(FIGMA["overrides_file"])
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    for section, values in saved.items():
+        target = globals().get(section)
+        if isinstance(target, dict) and isinstance(values, dict):
+            # only known settings, keeping their type, so a bad file cannot break the app
+            target.update({k: v for k, v in values.items()
+                           if k in target and (target[k] is None or type(v) is type(target[k]))})
+
+
+_apply_figma_overrides()
