@@ -1,6 +1,7 @@
 # DrivingRange_DataAnalyzer
 Analyzes Garmin R10 data
 
+```text
 DRIVING RANGE ANALYZER - CODE MAP
 ================================
 
@@ -46,11 +47,26 @@ driving_range_app.py
                                  CSV loading, figures and PDF generation
     golf_physics.py              BallModel for shot simulation
     shot_replay.py               ReplayWindow and shot preparation
+    figma_sync.py                Design menu: link a Figma file and pull design settings from it
 
 app_interface.py
   Human-editable configuration only. It contains window sizes, text captions, status messages, profile paths,
   button lists, checkbox symbols, replay settings and About text. Restart the app after editing it.
   It does not analyze data and is not a launcher.
+  At start-up it also applies figma_overrides.json (written by figma_sync.py), if present. Only settings that
+  already exist here are changed, and each keeps its type.
+
+figma_sync.py
+  Connects a Figma design to the interface settings. Name Figma layers after a setting with the "ui:" prefix:
+    ui:STYLE.heading_color   shape with a solid fill   -> colour
+    ui:TEXT.menu_file        text layer                -> caption (also numbers and true/false)
+    ui:WINDOW                frame                     -> window width and height
+    ui:REPLAY.list_height    any layer                 -> number taken from the layer width
+    ui:STYLE.font            text layer                -> font family and size
+  In the app use Design > Link Figma design, then Design > Sync from Figma, and restart. The Figma personal
+  access token is asked for at each sync (or read from the FIGMA_TOKEN environment variable) and never saved.
+  Command line: set FIGMA_TOKEN, then  python figma_sync.py <figma file link>
+  Design > Remove Figma design deletes figma_overrides.json to return to the defaults.
 
 graph_drivingRangeCorrelation.py
   Analysis/report engine. It standardizes launch-monitor files and does the numerical work used everywhere else.
@@ -81,9 +97,9 @@ golfer_profiles.py
 golf_physics.py
   Python port of the OpenShotGolf ball-flight model. BallModel reads the Godot aerodynamic lookup tables from:
     OpenShotGolf-main/Physics/LookupTables/cd_data_low_re.gd
-    OpenShotGolf-main/Physics/LookupTables/cd_data_high_re.gd
+    OpenShotGolf-main/Physics/LookupTables/cd_data_hi_re.gd
     OpenShotGolf-main/Physics/LookupTables/cl_data_low_re.gd
-    OpenShotGolf-main/Physics/LookupTables/cl_data_high_re.gd
+    OpenShotGolf-main/Physics/LookupTables/cl_data_hi_re.gd
   Its simulate(...) method accepts ball speed, launch angle, launch direction, spin, spin axis and air conditions,
   then returns the time, x/y/z path, carry, lateral and total distance. Gravity, drag, lift and bounce follow the
   behavior implemented in OpenShotGolf Physics/Aerodynamics.gd, BallPhysics.gd and Player/ball.gd.
@@ -170,3 +186,8 @@ Change replay controls, filters or drawings:
 
 Do not edit golfers_log.csv manually while the app is running. Close the app first, and keep a copy before making
 manual profile-file changes.
+```
+
+## Third-party code
+
+`OpenShotGolf-main/Physics/` comes from [OpenShotGolf](https://github.com/jhauck2/OpenShotGolf) and is licensed under the GNU GPL v2 (see `OpenShotGolf-main/LICENSE`). Only the Physics folder is included here; `golf_physics.py` reads its aerodynamic lookup tables for shot replay.

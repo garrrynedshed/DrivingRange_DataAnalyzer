@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local Figma design overrides (written by figma_sync.py)
+figma_overrides.json
+
+# OpenShotGolf: only the Physics folder (ball-flight lookup tables) and its licence are needed
+OpenShotGolf-main/*
+!OpenShotGolf-main/Physics/
+!OpenShotGolf-main/LICENSE
+!OpenShotGolf-main/README.md
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# Code map lives in README.md (removed from GitHub earlier)
+README_CODE_MAP.txt

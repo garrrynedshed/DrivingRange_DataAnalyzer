@@ -9,11 +9,13 @@ import subprocess
 import sys
 import tkinter as tk
 import tkinter.font as tkfont
+import webbrowser
 from collections import Counter
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import app_interface as ui
+import figma_sync
 from golfer_profiles import DATA_FILE, ENTRIES_FILE, GolferStore
 from golf_physics import BallModel
 from graph_drivingRangeCorrelation import (COMPARE_SECTIONS, SINGLE_SECTIONS, close_figs, club_order,
@@ -222,8 +224,59 @@ class App(tk.Tk):
         options.add_command(label=TEXT["menu_untick_analyses"], command=lambda: self.set_checks(False))
         bar.add_cascade(label=TEXT["menu_file"], menu=file_menu)
         bar.add_cascade(label=TEXT["menu_options"], menu=options)
+        design = tk.Menu(bar, tearoff=False)
+        design.add_command(label=TEXT["menu_figma_link"], command=self.figma_link)
+        design.add_command(label=TEXT["menu_figma_sync"], command=self.figma_sync)
+        design.add_command(label=TEXT["menu_figma_open"], command=self.figma_open)
+        design.add_separator()
+        design.add_command(label=TEXT["menu_figma_reset"], command=self.figma_reset)
+        bar.add_cascade(label=TEXT["menu_design"], menu=design)
         bar.add_command(label=TEXT["menu_help"], command=self.show_about)  # a plain button, no drop-down
         self.config(menu=bar)
+
+    def figma_path(self):
+        return Path(ui.__file__).with_name(ui.FIGMA["overrides_file"])
+
+    def figma_link(self):
+        link = simpledialog.askstring(TEXT["figma_title"], TEXT["figma_link_prompt"], parent=self)
+        if link:
+            try:
+                ui.FIGMA["file_key"] = figma_sync.file_key_from(link)
+            except ValueError as e:
+                messagebox.showwarning(TEXT["figma_title"], str(e))
+                return
+            self.figma_sync()
+
+    def figma_sync(self):
+        if not ui.FIGMA["file_key"]:
+            messagebox.showinfo(TEXT["figma_title"], TEXT["figma_no_link"])
+            return
+        token = os.environ.get("FIGMA_TOKEN") or simpledialog.askstring(
+            TEXT["figma_title"], TEXT["figma_token_prompt"], show="*", parent=self)
+        if not token:
+            return
+        result = self.guarded(TEXT["status_figma"], lambda: figma_sync.sync(
+            ui.FIGMA["file_key"], token, figma_sync.interface_settings(ui), self.figma_path(),
+            ui.FIGMA["layer_prefix"]))
+        if result:
+            overrides, notes = result
+            n = sum(len(v) for v in overrides.values())
+            self.status.set(TEXT["figma_synced"].format(n=n))
+            message = TEXT["figma_synced"].format(n=n)
+            if notes:
+                message += "\n\n" + TEXT["figma_skipped"] + "\n" + "\n".join(notes[:12])
+            messagebox.showinfo(TEXT["figma_title"], message)
+
+    def figma_open(self):
+        if not ui.FIGMA["file_key"]:
+            messagebox.showinfo(TEXT["figma_title"], TEXT["figma_no_link"])
+            return
+        webbrowser.open(f"https://www.figma.com/design/{ui.FIGMA['file_key']}")
+
+    def figma_reset(self):
+        self.figma_path().unlink(missing_ok=True)
+        ui.FIGMA["file_key"] = ""
+        messagebox.showinfo(TEXT["figma_title"], TEXT["figma_reset_done"])
 
     def show_about(self):
         win = tk.Toplevel(self)
