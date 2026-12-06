@@ -54,10 +54,11 @@ TOOLBAR_BUTTONS = [
     ("remove_selected", "Remove selected"),
     ("clear", "Clear all"),
 ]
-# Action-row actions: replay, view, generate
+# Action-row actions: replay, replay_interactive, live_r10, view, generate
 ACTION_BUTTONS = [
     ("replay", "Shot replay..."),
-    ("replay_web", "Interactive replay (browser)..."),
+    ("replay_interactive", "Interactive replay..."),
+    ("live_r10", "Live R10..."),
     ("view", "View graphs"),
     ("generate", "Generate PDF report..."),
 ]
@@ -101,6 +102,56 @@ REPLAY = dict(
     physics_folder="OpenShotGolf-main/Physics",   # where the golf physics tables live (next to the app)
 )
 
+# ----------------------------------------------------------------------------- OpenShotGolf (3-D range)
+OPENSHOTGOLF = dict(
+    project_folder="OpenShotGolf-main",            # the Godot project, next to the app
+    range_scene="res://Courses/Range/range2.tscn",  # the driving range its main menu opens
+    bridge_port=49170,                              # where the app's bridge script in the game listens (127.0.0.1)
+    settings_file="local_settings.json",            # remembers where Godot is on this computer (not in git)
+    open_with_replay=True,                          # open OpenShotGolf next to the Interactive replay window
+    sync_with_replay=True,                          # start each replayed shot in OpenShotGolf at the same moment
+    replay_share=0.5,                               # share of the screen width for the replay window (left)
+    title_bar=31,                                   # window title bar height in pixels (Windows 11 at 100 %)
+    frame_edge=7,                                   # invisible window border Windows adds on each side
+    start_timeout=180,                              # seconds to wait for the game and its range to open
+    build_timeout=1200,                             # seconds allowed for the first asset import
+    reply_timeout=5,                                # seconds to wait for the game to answer
+    reset_wait_limit=30,                            # longest the replay waits for the game to reset its ball
+    gap_after_stop=2.5,                             # wait after a ball stops until the game's reset delay is known
+)
+
+# ----------------------------------------------------------------------------- live Garmin R10 capture
+# The GSP R10 Connect adapter (github.com/mholow/gsp-r10-adapter) reads the R10 over Bluetooth or the Garmin Golf
+# app's E6 Connect mode and sends each shot to "GSPro" at host:port below; the app takes GSPro's place.
+R10_LIVE = dict(
+    host="127.0.0.1",                # use "0.0.0.0" if the adapter runs on another computer
+    port=921,                        # GSPro Open Connect's default port, the adapter's default target
+    folder="live_sessions",          # live session CSVs are written here (next to the app), then added to the profile
+    default_club="7 Iron",
+    send_to_openshotgolf=True,       # also play each shot in OpenShotGolf when its range is already open
+    start_adapter=True,              # Start listening also starts GSP R10 Connect (hidden) and reads its output
+    adapter_exe="",                  # path to gspro-r10.exe; "" = look in the usual places (~/GSP R10 Connect first)
+    extras_wait=2.0,                 # seconds a shot waits for its details (spin type, tempo) from the adapter
+    battery_warn=20,                 # battery % at or below which the R10 line turns red
+    log_lines=2000,                  # adapter output lines kept for the Adapter log window
+    zone_width=430,                  # hitting-zone view (drawn from the R10's data): size in pixels
+    zone_height=300,
+    zone_beyond_ft=5,                # feet shown past the ball
+    zone_angle_zoom=3,               # start line / path / face angles are drawn this many times larger
+    level_size=130,                  # live tilt spirit level: size in pixels
+    level_range=10,                  # degrees of tilt at the level's rim
+    level_bubble=9,                  # bubble radius in pixels
+    tilt_ok=1.0,                     # roll and pitch within this (degrees): green
+    tilt_warn=3.0,                   # within this: amber; beyond: red
+    beep_on_drop=True,               # beep when the adapter or the R10's Bluetooth connection is lost
+    raise_on_drop=True,              # bring the Live R10 window to the front when the connection is lost
+    status_hint_after=10,            # seconds after the adapter connects before suggesting sendStatusChangesToGSP
+    colors=dict(off="#757575", waiting="#757575", connected="#ef8f00", ready="#2e7d32",
+                bt_lost="#c62828", adapter_lost="#c62828"),
+    width=1180,
+    height=680,
+)
+
 # ----------------------------------------------------------------------------- captions and messages
 TEXT = dict(
     menu_file="File",
@@ -110,7 +161,8 @@ TEXT = dict(
     menu_add_folder="Add folder...",
     menu_open_profile="Open golfer profile...",
     menu_replay="Shot replay...",
-    menu_replay_web="Interactive replay (browser)...",
+    menu_replay_interactive="Interactive replay...",
+    menu_live_r10="Live R10 capture...",
     menu_exit="Exit",
     menu_tick_analyses="Select all analyses",
     menu_untick_analyses="Unselect all analyses",
@@ -130,8 +182,9 @@ TEXT = dict(
         "4. Pick the analyses to include, then click View graphs to browse them on screen, or Generate PDF "
         "report to save a report to share.\n"
         "5. Click Shot replay to watch each shot fly on the driving range with its club face and ball path; "
-        "filter by golfer, session and club, and compare golfers side by side. Interactive replay opens the same "
-        "shots in your web browser, where hovering over a shot shows its number and the statistics you pick.\n\n"
+        "filter by golfer, session and club, and compare golfers side by side. Interactive replay adds hover details: "
+        "point at a shot to see its number and the statistics you tick, and send shots to the OpenShotGolf 3-D "
+        "range.\n\n"
         "Averages use solid strikes only. The reference values used for advice are approximate amateur "
         "guidelines, not hard rules."),
     golfer_prompt_label="Golfer",
@@ -194,9 +247,43 @@ TEXT = dict(
     replay_face_title="Club face and path at impact",
     replay_path_title="Ball path (from above)",
     status_building_replay="Preparing shot replay...",
-    status_replay_web="Interactive replay open in your browser: {url}",
-    replay_web_missing="The interactive replay needs the plotly and dash packages. Install them with:\n\n"
-                       "py -m pip install plotly dash",
+    interactive_title="Interactive shot replay",
+    replay_hover_stats="Hover stats",
+    replay_measured_spot="Measured landing spot",
+    osg_title="OpenShotGolf",
+    osg_label="OpenShotGolf 3-D range:",
+    osg_send_one="View this shot",
+    osg_send_all="View all selected",
+    osg_stop="Stop",
+    osg_locate="Godot location...",
+    osg_hint="Opens the OpenShotGolf range and plays the shots there.",
+    osg_pick_title="Select the Godot 4.6 .NET program (Godot_v4.6-stable_mono_win64.exe)",
+    osg_saved="Godot location saved: {path}",
+    osg_no_godot=("OpenShotGolf needs the .NET version of Godot 4.6 (godotengine.org). Click Godot location... "
+                  "to choose Godot_v4.6-stable_mono_win64.exe."),
+    osg_no_project="OpenShotGolf was not found in {folder}.",
+    osg_first_build="First start: OpenShotGolf is importing its 3-D assets. This can take a few minutes...",
+    osg_starting="Starting OpenShotGolf on the driving range...",
+    osg_ready="OpenShotGolf range is open. Click View this shot or View all selected.",
+    osg_no_range="OpenShotGolf did not open its driving range. Close the game and click View again.",
+    osg_game_closed="OpenShotGolf closed while starting. Check that Godot location points at the .NET Godot 4.6.",
+    osg_no_answer=("OpenShotGolf did not answer on port {port}. If it was already open from the Godot editor, "
+                   "close it so the app can start it with its shot link."),
+    osg_sent="Sent shot {i} of {n}: {label}",
+    osg_rejected="OpenShotGolf rejected shot {i} of {n} ({label}): {why}",
+    osg_done="Sent {n} shot(s) to OpenShotGolf.",
+    osg_stopped="Stopped sending shots.",
+    osg_failed="Could not talk to OpenShotGolf: {error}",
+    osg_sync="Sync with replay",
+    osg_sync_on="In sync: each shot starts in OpenShotGolf when it starts here (same speed, Pause pauses both).",
+    osg_sync_together="Sync follows One shot at a time mode; All shots together is not shown in OpenShotGolf.",
+    osg_sync_shot="Shot {i} of {n} playing in OpenShotGolf: {label}",
+    osg_offline="OpenShotGolf is not open. Opening it now; the replay syncs from the next shot.",
+    osg_reset_delay="Next shot starts {s:.1f} s after the ball stops, matching OpenShotGolf's ball reset delay.",
+    osg_sync_waiting="Waiting for OpenShotGolf to put the ball back on the tee...",
+    osg_sync_ready="OpenShotGolf is ready: starting the shot in both windows.",
+    osg_sync_gave_up="OpenShotGolf did not reset its ball in time; the replay carries on without waiting.",
+    osg_link_rejected="OpenShotGolf did not accept the last command: {why}",
     default_pdf_name="DrivingRange_Report.pdf",
     dialog_add_files="Select session CSV files",
     dialog_add_folder="Select a folder of session CSV files",
@@ -230,6 +317,72 @@ TEXT = dict(
     figma_skipped="Layers that were skipped:",
     figma_reset_done="The Figma design was removed. Restart the app to return to the default design.",
     status_figma="Syncing the design from Figma...",
+    r10_title="Live Garmin R10 capture",
+    r10_golfer="Golfer",
+    r10_club="Club for the next shots",
+    r10_to_osg="Also play in OpenShotGolf (when open)",
+    r10_start="Start\nlistening",
+    r10_stop="Stop and\nsave",
+    r10_last_shot="Last shot",
+    r10_hint=("Click Start listening: the app starts GSP R10 Connect in the background and records every shot. "
+              "Change the club here whenever you switch clubs."),
+    r10_adapter_started="Started GSP R10 Connect ({exe}). Connecting to the R10 over Bluetooth...",
+    r10_adapter_external=("GSP R10 Connect is already open in its own window, so shots are recorded without spin "
+                          "type, tempo and R10 details. Close that window, then click Stop and Start listening."),
+    r10_adapter_missing=("GSP R10 Connect (gspro-r10.exe) was not found. Put it in your home folder under "
+                         "'GSP R10 Connect' or set adapter_exe in app_interface.py; until then start it yourself."),
+    r10_adapter_exited="GSP R10 Connect closed (code {code}). Click Stop and Start listening to restart it.",
+    r10_bt_connecting="GSP R10 Connect is connecting to the R10 over Bluetooth...",
+    r10_bt_connected="R10 connected over Bluetooth.",
+    r10_device_error="R10 reports: {error}",
+    r10_device_none="R10 details (battery, tilt, firmware) appear here once it connects.",
+    r10_device_firmware="firmware {v}",
+    r10_device_battery="battery {v}%",
+    r10_device_tilt="tilt roll {roll:+.1f}° pitch {pitch:+.1f}°",
+    r10_device_state="state {v}",
+    r10_log_button="Adapter log...",
+    r10_tilt_title="R10 tilt (live)",
+    r10_zone_title="Hitting zone (from the R10)",
+    r10_zone_band="Garmin: ball 6-8 ft from R10",
+    r10_zone_target="target",
+    r10_zone_stance="stance",
+    r10_zone_ball="ball {ft:g} ft",
+    r10_zone_move=" - outside 6-8 ft",
+    r10_zone_start="start {v:+.1f}°",
+    r10_zone_path="path {v:+.1f}°",
+    r10_zone_face="face {v:+.1f}°",
+    r10_zone_zoom="(angles x{x})",
+    r10_zone_ready="READY - hit when set",
+    r10_zone_recording="Shot detected - recording",
+    r10_zone_processing="Processing shot...",
+    r10_zone_standby="R10 asleep - waking it",
+    r10_zone_interference="R10 checking for interference",
+    r10_zone_error="R10 error - see Adapter log",
+    r10_zone_unknown="No R10 status yet",
+    r10_tilt_none="no reading yet",
+    r10_tilt_value="roll {roll:+.1f}°   pitch {pitch:+.1f}°",
+    r10_log_title="GSP R10 Connect output",
+    r10_need_golfer="Choose or type the golfer first.",
+    r10_waiting=("The app is ready to receive shots on port {port}. Now open the GSP R10 Connect program "
+                 "(the adapter that talks to your R10); shots appear here once it connects."),
+    r10_connected="GSP R10 Connect connected ({addr}). Hit a shot.",
+    r10_disconnected="GSP R10 Connect disconnected; the app is still waiting for it on port {port}.",
+    r10_reconnected="R10 reconnected. Carry on hitting.",
+    r10_status_hint=("Tip: set \"sendStatusChangesToGSP\": true in GSP R10 Connect's settings.json so this window "
+                     "can warn you when the R10's Bluetooth drops."),
+    r10_state_off="Not listening. Click Start listening.",
+    r10_state_waiting="Waiting for GSP R10 Connect to connect on port {port}...",
+    r10_state_connected="GSP R10 Connect connected. Waiting for the R10 (hit a shot to confirm)...",
+    r10_state_ready="R10 connected and ready",
+    r10_state_bt_lost="R10 Bluetooth lost! GSP R10 Connect is reconnecting...",
+    r10_state_adapter_lost="GSP R10 Connect disconnected! Restart it to keep recording.",
+    r10_port_busy="Could not listen on port {port} ({error}). Close GSPro or anything else using that port.",
+    r10_recorded="Shot {n} recorded in {file}.",
+    r10_no_ball_data="A shot arrived without ball speed or launch angle; it was not recorded.",
+    r10_bad_shot="A shot could not be read: {error}",
+    r10_stopped="Stopped. No shots were recorded.",
+    r10_saved="{golfer}: live session with {n} shot(s) saved and listed.",
+    r10_save_failed="The live session file {file} could not be added: {error}",
 )
 
 # ----------------------------------------------------------------------------- Figma design link

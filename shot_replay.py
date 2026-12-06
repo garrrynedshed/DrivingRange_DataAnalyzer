@@ -172,7 +172,7 @@ class ReplayWindow(tk.Toplevel):
     def make_panel(self, parent, column, title, command):
         box = ttk.LabelFrame(parent, text=title)
         box.grid(row=0, column=column, sticky="nsew", padx=4)
-        parent.columnconfigure(column, weight=(1, 2, 3)[column])
+        parent.columnconfigure(column, weight=(1, 2, 3, 2)[column])
         tree = CheckTree(box, CFG["list_height"], command)
         tree.pack(fill="both", expand=True, padx=4, pady=4)
         row = ttk.Frame(box)
@@ -201,6 +201,7 @@ class ReplayWindow(tk.Toplevel):
                     for r in rows.itertuples()]
             groups.append((club, f"{club}  ({len(rows)} shots)", kids))
         self.tree_clubs.set_items(groups)
+
     def build_controls(self):
         bar = ttk.Frame(self)
         bar.pack(fill="x", padx=8, pady=6)
@@ -220,8 +221,8 @@ class ReplayWindow(tk.Toplevel):
         big = tkfont.nametofont("TkDefaultFont").copy()
         big.configure(weight="bold", size=CFG["count_font_size"])
         self.count_font = big
-        ttk.Label(self, textvariable=self.count, font=big, foreground=ui.STYLE["heading_color"]).pack(
-            anchor="w", padx=12)
+        self.count_label = ttk.Label(self, textvariable=self.count, font=big, foreground=ui.STYLE["heading_color"])
+        self.count_label.pack(anchor="w", padx=12)
 
     def build_figure(self):
         self.fig = Figure(figsize=(12.5, 6.6), dpi=100)
@@ -385,6 +386,10 @@ class ReplayWindow(tk.Toplevel):
         self.place_head(a, r, t, show_club)
         return n
 
+    def pause_after(self):
+        """Seconds (replay time) to wait after a shot finishes before it counts as done (autoplay's gap)."""
+        return CFG["pause_seconds"]
+
     def duration(self, sid):
         return CFG["swing_seconds"] + float(self.get_sim(sid)["t"][-1])
 
@@ -400,12 +405,12 @@ class ReplayWindow(tk.Toplevel):
                 self.draw_shot(sid, self.local)
             self.readout.set_text(f"{len(self.active)} shots replaying together\n{self.local:4.1f} s")
             self.face_text.set_text("")
-            done = self.local > max(self.duration(sid) for sid in self.active) + CFG["pause_seconds"]
+            done = self.local > max(self.duration(sid) for sid in self.active) + self.pause_after()
         else:
             sid = self.active[self.cur]
             n = self.draw_shot(sid, self.local)
             self.write_readout(sid, n)
-            done = self.local > self.duration(sid) + CFG["pause_seconds"]
+            done = self.local > self.duration(sid) + self.pause_after()
         self.canvas.draw_idle()
         return done
 
@@ -470,8 +475,8 @@ class ReplayWindow(tk.Toplevel):
         if not self.active:
             return True
         if self.mode.get() == "together":
-            return self.local > max(self.duration(s) for s in self.active) + CFG["pause_seconds"]
-        return self.local > self.duration(self.active[self.cur]) + CFG["pause_seconds"]
+            return self.local > max(self.duration(s) for s in self.active) + self.pause_after()
+        return self.local > self.duration(self.active[self.cur]) + self.pause_after()
 
     def play(self):
         if not self.active:
