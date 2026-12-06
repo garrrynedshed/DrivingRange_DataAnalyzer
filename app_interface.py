@@ -57,6 +57,7 @@ TOOLBAR_BUTTONS = [
 # Action-row actions: replay, view, generate
 ACTION_BUTTONS = [
     ("replay", "Shot replay..."),
+    ("replay_web", "Interactive replay (browser)..."),
     ("view", "View graphs"),
     ("generate", "Generate PDF report..."),
 ]
@@ -109,6 +110,7 @@ TEXT = dict(
     menu_add_folder="Add folder...",
     menu_open_profile="Open golfer profile...",
     menu_replay="Shot replay...",
+    menu_replay_web="Interactive replay (browser)...",
     menu_exit="Exit",
     menu_tick_analyses="Select all analyses",
     menu_untick_analyses="Unselect all analyses",
@@ -128,7 +130,8 @@ TEXT = dict(
         "4. Pick the analyses to include, then click View graphs to browse them on screen, or Generate PDF "
         "report to save a report to share.\n"
         "5. Click Shot replay to watch each shot fly on the driving range with its club face and ball path; "
-        "filter by golfer, session and club, and compare golfers side by side.\n\n"
+        "filter by golfer, session and club, and compare golfers side by side. Interactive replay opens the same "
+        "shots in your web browser, where hovering over a shot shows its number and the statistics you pick.\n\n"
         "Averages use solid strikes only. The reference values used for advice are approximate amateur "
         "guidelines, not hard rules."),
     golfer_prompt_label="Golfer",
@@ -191,6 +194,9 @@ TEXT = dict(
     replay_face_title="Club face and path at impact",
     replay_path_title="Ball path (from above)",
     status_building_replay="Preparing shot replay...",
+    status_replay_web="Interactive replay open in your browser: {url}",
+    replay_web_missing="The interactive replay needs the plotly and dash packages. Install them with:\n\n"
+                       "py -m pip install plotly dash",
     default_pdf_name="DrivingRange_Report.pdf",
     dialog_add_files="Select session CSV files",
     dialog_add_folder="Select a folder of session CSV files",
