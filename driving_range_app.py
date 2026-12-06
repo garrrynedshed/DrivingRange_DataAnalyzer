@@ -5,6 +5,7 @@ Keep this file in the same folder as graph_drivingRangeCorrelation.py (the analy
 app_interface.py (captions, sizes and layout; edit that file to change how the window looks).
 """
 import os
+import shutil
 import subprocess
 import sys
 import tkinter as tk
@@ -22,6 +23,8 @@ from graph_drivingRangeCorrelation import (COMPARE_SECTIONS, SINGLE_SECTIONS, cl
                                            collect_csvs, generate_report, load_session, report_figures,
                                            report_sections, session_fingerprint)
 from shot_replay import ReplayWindow, prepare_shots
+from shot_replay_interactive import InteractiveReplayWindow
+from r10_live import LiveWindow
 
 TEXT = ui.TEXT
 
@@ -215,7 +218,8 @@ class App(tk.Tk):
         file_menu.add_command(label=TEXT["menu_add_folder"], command=self.add_folder)
         file_menu.add_command(label=TEXT["menu_open_profile"], command=self.open_profile)
         file_menu.add_command(label=TEXT["menu_replay"], command=self.replay)
-        file_menu.add_command(label=TEXT["menu_replay_web"], command=self.replay_web)
+        file_menu.add_command(label=TEXT["menu_replay_interactive"], command=self.replay_interactive)
+        file_menu.add_command(label=TEXT["menu_live_r10"], command=self.live_r10)
         file_menu.add_separator()
         file_menu.add_command(label=TEXT["menu_exit"], command=self.destroy)
         options = tk.Menu(bar, tearoff=False)
@@ -530,20 +534,37 @@ class App(tk.Tk):
         if built is not None:
             ReplayWindow(self, built[0], self.model, built[1])
 
-    def replay_web(self):
-        """Opens the same shots in the browser replay (Plotly), where hovering a shot shows its statistics."""
-        try:
-            import shot_replay_plotly  # loaded on first use: it needs plotly and dash
-        except ImportError:
-            messagebox.showerror(TEXT["error_title"], TEXT["replay_web_missing"])
-            return
+    def replay_interactive(self):
+        """The replay window with hover details for every shot and a link to the OpenShotGolf 3-D range."""
         built = self.replay_shots()
-        if built is None:
-            return
-        url = self.guarded(TEXT["status_building_replay"],
-                           lambda: shot_replay_plotly.serve(built[0], built[1], self.model))
-        if url:
-            self.status.set(TEXT["status_replay_web"].format(url=url))
+        if built is not None:
+            InteractiveReplayWindow(self, built[0], self.model, built[1])
+
+    def live_r10(self):
+        """Records shots live from a Garmin R10 (through the GSP R10 Connect adapter) into a golfer's profile."""
+        if self.model is None:
+            built = self.guarded(TEXT["status_building_replay"],
+                                 lambda: BallModel(Path(__file__).resolve().parent / ui.REPLAY["physics_folder"]))
+            if built is None:
+                return
+            self.model = built
+        LiveWindow(self, self.store, self.model)
+
+    def add_live_session(self, path, golfer, hand):
+        """Saves a finished live session to the golfer's profile and lists it; returns a status line."""
+        try:
+            golfer, folder = self.store.ensure_golfer(golfer, hand)
+            df = load_session(path)
+            reason = self.add_session(df, path, golfer, hand)
+            # The profile keeps the standard columns; this copy keeps everything the R10 reported (tilt, battery...).
+            keep = self.store.root / folder / "original_files"
+            keep.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, keep / Path(path).name)
+        except (ValueError, OSError) as e:
+            return TEXT["r10_save_failed"].format(file=Path(path).name, error=e)
+        text = TEXT["r10_saved"].format(golfer=golfer, n=len(df)) if reason is None else f"{Path(path).name}: {reason}"
+        self.status.set(text)
+        return text
 
     def view(self):
         opts = self.options()

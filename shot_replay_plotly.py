@@ -5,7 +5,7 @@ Golfers, sessions and clubs can be filtered; the "Hover stats" list picks what t
 Press Play under the chart to fly every selected shot together.
 
 Run on its own (every saved golfer):  py shot_replay_plotly.py  [--no-browser] [--port 8050]
-From the main app, the "Interactive replay (browser)" button calls serve() with the sessions in use there.
+serve() shows a given table of shots (from shot_replay.prepare_shots) from inside another program.
 """
 import argparse
 import logging
@@ -26,6 +26,7 @@ from golf_physics import FLOOR, BallModel
 from golfer_profiles import GolferStore
 from graph_drivingRangeCorrelation import PALETTE, club_order
 from shot_replay import YD, prepare_shots
+from shot_stats import DEFAULT_STATS, STAT, STATS, format_stat
 
 ROOT = Path(__file__).resolve().parent
 COLORS = PALETTE + [c for c in qualitative.Dark24 if c not in PALETTE]
@@ -33,36 +34,6 @@ SAMPLE_S = 0.15  # spacing of the points drawn along each flight path
 FRAME_S = 0.3    # time between animation frames
 FAIRWAY = 15     # yd either side of the target line
 
-# column, label, number format, unit
-STATS = [
-    ("club_speed", "Club speed", "{:.1f}", " mph"),
-    ("ball_speed", "Ball speed", "{:.1f}", " mph"),
-    ("smash", "Smash factor", "{:.2f}", ""),
-    ("attack", "Attack angle", "{:+.1f}", "°"),
-    ("path", "Club path", "{:+.1f}", "°"),
-    ("face", "Club face", "{:+.1f}", "°"),
-    ("face_to_path", "Face-to-path", "{:+.1f}", "°"),
-    ("launch", "Launch angle", "{:.1f}", "°"),
-    ("launch_dir", "Launch direction", "{:+.1f}", "°"),
-    ("spin", "Spin rate", "{:,.0f}", " rpm"),
-    ("backspin", "Backspin", "{:,.0f}", " rpm"),
-    ("sidespin", "Sidespin", "{:+,.0f}", " rpm"),
-    ("spin_axis", "Spin axis", "{:+.1f}", "°"),
-    ("apex_yd", "Apex height", "{:.0f}", " yd"),
-    ("carry", "Carry", "{:.0f}", " yd"),
-    ("total", "Total", "{:.0f}", " yd"),
-    ("lateral", "Left/right", "{:+.0f}", " yd"),
-    ("replay_carry", "Replay carry", "{:.0f}", " yd"),
-    ("replay_total", "Replay total", "{:.0f}", " yd"),
-    ("tempo", "Swing tempo", "{:.1f}", ""),
-    ("backswing", "Backswing time", "{:.2f}", " s"),
-    ("downswing", "Downswing time", "{:.2f}", " s"),
-    ("temp_f", "Temperature", "{:.0f}", "°F"),
-    ("humidity", "Humidity", "{:.0f}", "%"),
-    ("air_density", "Air density", "{:.3f}", " g/L"),
-]
-STAT = {c: (label, fmt, unit) for c, label, fmt, unit in STATS}
-DEFAULT_STATS = ["ball_speed", "launch", "spin", "carry", "total", "lateral"]
 
 
 # ----------------------------------------------------------------------------- data
@@ -116,11 +87,7 @@ def value(sid, col):
 
 
 def fmt(sid, col):
-    v = value(sid, col)
-    if pd.isna(v):
-        return "–"
-    _, f, unit = STAT[col]
-    return f.format(v) + unit
+    return format_stat(col, value(sid, col))
 
 
 def tooltip(sid, stats, point_line):

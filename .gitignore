@@ -21,3 +21,9 @@ desktop.ini
 
 # Code map lives in README.md (removed from GitHub earlier)
 README_CODE_MAP.txt
+
+# This computer only: where Godot is installed (written by the OpenShotGolf link)
+local_settings.json
+
+# Live Garmin R10 sessions (written by r10_live.py, then copied into golfer_data)
+live_sessions/
