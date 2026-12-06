@@ -215,6 +215,7 @@ class App(tk.Tk):
         file_menu.add_command(label=TEXT["menu_add_folder"], command=self.add_folder)
         file_menu.add_command(label=TEXT["menu_open_profile"], command=self.open_profile)
         file_menu.add_command(label=TEXT["menu_replay"], command=self.replay)
+        file_menu.add_command(label=TEXT["menu_replay_web"], command=self.replay_web)
         file_menu.add_separator()
         file_menu.add_command(label=TEXT["menu_exit"], command=self.destroy)
         options = tk.Menu(bar, tearoff=False)
@@ -503,11 +504,12 @@ class App(tk.Tk):
         finally:
             self.config(cursor="")
 
-    def replay(self):
+    def replay_shots(self):
+        """The shots of the ticked sessions (or all sessions) ready to replay, as (shots, skipped); None if none."""
         iids = self.ticked_ids() or self.all_sessions()
         if not iids:
             messagebox.showinfo(TEXT["no_sessions_title"], TEXT["no_sessions_message"])
-            return
+            return None
 
         def build():
             if self.model is None:
@@ -516,13 +518,32 @@ class App(tk.Tk):
 
         built = self.guarded(TEXT["status_building_replay"], build)
         if built is None:
-            return
-        shots, skipped = built
-        if shots.empty:
+            return None
+        if built[0].empty:
             messagebox.showinfo(TEXT["nothing_title"], TEXT["replay_no_shots"])
-        else:
-            self.status.set(TEXT["status_loaded"].format(n=len(iids)))
-            ReplayWindow(self, shots, self.model, skipped)
+            return None
+        self.status.set(TEXT["status_loaded"].format(n=len(iids)))
+        return built
+
+    def replay(self):
+        built = self.replay_shots()
+        if built is not None:
+            ReplayWindow(self, built[0], self.model, built[1])
+
+    def replay_web(self):
+        """Opens the same shots in the browser replay (Plotly), where hovering a shot shows its statistics."""
+        try:
+            import shot_replay_plotly  # loaded on first use: it needs plotly and dash
+        except ImportError:
+            messagebox.showerror(TEXT["error_title"], TEXT["replay_web_missing"])
+            return
+        built = self.replay_shots()
+        if built is None:
+            return
+        url = self.guarded(TEXT["status_building_replay"],
+                           lambda: shot_replay_plotly.serve(built[0], built[1], self.model))
+        if url:
+            self.status.set(TEXT["status_replay_web"].format(url=url))
 
     def view(self):
         opts = self.options()

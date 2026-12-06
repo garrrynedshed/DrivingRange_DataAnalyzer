@@ -4,10 +4,12 @@ Left: the range seen from the side. Right: the ball path seen from above, with e
 Golfers, sessions and clubs can be filtered; the "Hover stats" list picks what the tooltip and table show.
 Press Play under the chart to fly every selected shot together.
 
-Run:  py shot_replay_plotly.py            (opens http://127.0.0.1:8050)
-      py shot_replay_plotly.py --no-browser --port 8050
+Run on its own (every saved golfer):  py shot_replay_plotly.py  [--no-browser] [--port 8050]
+From the main app, the "Interactive replay (browser)" button calls serve() with the sessions in use there.
 """
 import argparse
+import logging
+import socket
 import threading
 import webbrowser
 from pathlib import Path
@@ -75,10 +77,17 @@ def load_shots():
     return prepare_shots(sessions)
 
 
-SHOTS, SKIPPED = load_shots()
-SHOTS["session_key"] = SHOTS.player + "|" + SHOTS.session
-MODEL = BallModel(ROOT / ui.REPLAY["physics_folder"])
-SIMS = {}
+SHOTS, SKIPPED, MODEL, SIMS = None, 0, None, {}
+
+
+def set_data(shots, skipped=0, model=None):
+    """Replaces the shots the page shows (a table from shot_replay.prepare_shots); a browser reload picks them up."""
+    global SHOTS, SKIPPED, MODEL
+    shots = shots.copy()
+    shots["session_key"] = shots.player + "|" + shots.session
+    MODEL = model or MODEL or BallModel(ROOT / ui.REPLAY["physics_folder"])
+    SIMS.clear()
+    SHOTS, SKIPPED = shots, skipped
 
 
 def sim(sid):
@@ -208,36 +217,45 @@ def options(values):
     return [dict(label=v, value=v) for v in values]
 
 
-golfers = sorted(SHOTS.player.unique(), key=str.casefold)
 app = Dash(__name__, title="Shot replay (Plotly)")
 box = dict(flex="1", minWidth="220px")
-app.layout = html.Div(style=dict(fontFamily="Segoe UI, sans-serif", padding="12px 18px"), children=[
-    html.H3("Shot replay", style=dict(margin="0 0 8px")),
-    html.Div(style=dict(display="flex", gap="14px", flexWrap="wrap"), children=[
-        html.Div(style=box, children=[html.Label("Golfers"),
-                                      dcc.Dropdown(id="golfers", options=options(golfers), value=golfers, multi=True)]),
-        html.Div(style=dict(box, flex="2"), children=[html.Label("Sessions"),
-                                                      dcc.Dropdown(id="sessions", multi=True)]),
-        html.Div(style=box, children=[html.Label("Clubs"), dcc.Dropdown(id="clubs", multi=True)]),
-        html.Div(style=dict(minWidth="160px"), children=[html.Label("Colour by"), dcc.RadioItems(
-            id="color_by", value="club", inline=True, inputStyle=dict(marginRight="4px", marginLeft="10px"),
-            options=[dict(label="Club", value="club"), dict(label="Golfer", value="golfer"),
-                     dict(label="Session", value="session")])]),
-    ]),
-    html.Details(open=True, style=dict(margin="10px 0"), children=[
-        html.Summary("Hover stats"),
-        dcc.Checklist(id="stats", value=DEFAULT_STATS, inline=True,
-                      options=[dict(label=label, value=c) for c, label, _, _ in STATS],
-                      inputStyle=dict(marginRight="4px"), labelStyle=dict(marginRight="14px")),
-    ]),
-    html.Div(id="count", style=dict(fontWeight="bold", fontSize="18px")),
-    html.Div(f"{SKIPPED} shots without launch data were left out." if SKIPPED else "",
-             style=dict(color="#888", fontSize="13px")),
-    dcc.Loading(dcc.Graph(id="graph", config=dict(displaylogo=False))),
-    dash_table.DataTable(id="table", page_size=15, sort_action="native", style_table=dict(overflowX="auto"),
-                         style_cell=dict(fontFamily="Segoe UI, sans-serif", fontSize="13px", padding="4px 8px"),
-                         style_header=dict(fontWeight="bold")),
-])
+
+
+def layout():
+    """Built on every page load, so the page always shows the latest data from set_data."""
+    if SHOTS is None:
+        return html.Div("No shots loaded.")
+    golfers = sorted(SHOTS.player.unique(), key=str.casefold)
+    return html.Div(style=dict(fontFamily="Segoe UI, sans-serif", padding="12px 18px"), children=[
+        html.H3("Shot replay", style=dict(margin="0 0 8px")),
+        html.Div(style=dict(display="flex", gap="14px", flexWrap="wrap"), children=[
+            html.Div(style=box, children=[html.Label("Golfers"),
+                                          dcc.Dropdown(id="golfers", options=options(golfers), value=golfers, multi=True)]),
+            html.Div(style=dict(box, flex="2"), children=[html.Label("Sessions"),
+                                                          dcc.Dropdown(id="sessions", multi=True)]),
+            html.Div(style=box, children=[html.Label("Clubs"), dcc.Dropdown(id="clubs", multi=True)]),
+            html.Div(style=dict(minWidth="160px"), children=[html.Label("Colour by"), dcc.RadioItems(
+                id="color_by", value="club", inline=True, inputStyle=dict(marginRight="4px", marginLeft="10px"),
+                options=[dict(label="Club", value="club"), dict(label="Golfer", value="golfer"),
+                         dict(label="Session", value="session")])]),
+        ]),
+        html.Details(open=True, style=dict(margin="10px 0"), children=[
+            html.Summary("Hover stats"),
+            dcc.Checklist(id="stats", value=DEFAULT_STATS, inline=True,
+                          options=[dict(label=label, value=c) for c, label, _, _ in STATS],
+                          inputStyle=dict(marginRight="4px"), labelStyle=dict(marginRight="14px")),
+        ]),
+        html.Div(id="count", style=dict(fontWeight="bold", fontSize="18px")),
+        html.Div(f"{SKIPPED} shots without launch data were left out." if SKIPPED else "",
+                 style=dict(color="#888", fontSize="13px")),
+        dcc.Loading(dcc.Graph(id="graph", config=dict(displaylogo=False))),
+        dash_table.DataTable(id="table", page_size=15, sort_action="native", style_table=dict(overflowX="auto"),
+                             style_cell=dict(fontFamily="Segoe UI, sans-serif", fontSize="13px", padding="4px 8px"),
+                             style_header=dict(fontWeight="bold")),
+    ])
+
+
+app.layout = layout
 
 
 def keep_selection(opts, current, previous_opts):
@@ -280,11 +298,48 @@ def update_figure(sessions, clubs, stats, color_by):
     return build_figure(ids, stats, color_by), count, table, columns
 
 
+_server = None
+
+
+def port_in_use(port):
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=0.3).close()
+        return True
+    except OSError:
+        return False
+
+
+def serve(shots, skipped=0, model=None, open_browser=True, port=8050):
+    """Shows `shots` in the browser, starting the local web server on first use (on the first free port from
+    `port`); later calls only swap the data and open a fresh page. Returns the page address."""
+    global _server
+    from werkzeug.serving import make_server
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)  # no line per request in the app's console
+    set_data(shots, skipped, model)
+    if _server is None:
+        for p in range(port, port + 20):
+            if port_in_use(p):  # Windows lets a second server bind a busy port, so ask first
+                continue
+            try:
+                _server = make_server("127.0.0.1", p, app.server, threaded=True)
+                break
+            except OSError:
+                continue
+        else:
+            raise OSError(f"No free port between {port} and {port + 19} for the browser replay")
+        threading.Thread(target=_server.serve_forever, daemon=True, name="shot-replay-web").start()
+    url = f"http://127.0.0.1:{_server.server_port}"
+    if open_browser:
+        webbrowser.open(url)
+    return url
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, default=8050)
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
+    set_data(*load_shots())
     if not args.no_browser:
         threading.Timer(1.5, webbrowser.open, [f"http://127.0.0.1:{args.port}"]).start()
     app.run(debug=False, port=args.port)
