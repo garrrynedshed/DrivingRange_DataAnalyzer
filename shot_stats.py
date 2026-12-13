@@ -4,7 +4,7 @@ Shared by the interactive replay window (shot_replay_interactive.py) and the bro
 """
 import pandas as pd
 
-# column, label, number format, unit ("replay_*" values come from the simulated flight, not the CSV)
+# column, label, number format, unit ("replay_*" values are the simulation's own, before the replay is fitted to the CSV)
 STATS = [
     ("club_speed", "Club speed", "{:.1f}", " mph"),
     ("ball_speed", "Ball speed", "{:.1f}", " mph"),
@@ -22,9 +22,9 @@ STATS = [
     ("apex_yd", "Apex height", "{:.0f}", " yd"),
     ("carry", "Carry", "{:.0f}", " yd"),
     ("total", "Total", "{:.0f}", " yd"),
-    ("lateral", "Left/right", "{:+.0f}", " yd"),
-    ("replay_carry", "Replay carry", "{:.0f}", " yd"),
-    ("replay_total", "Replay total", "{:.0f}", " yd"),
+    ("lateral", "Left/right at carry", "{:+.0f}", " yd"),
+    ("replay_carry", "Simulated carry", "{:.0f}", " yd"),
+    ("replay_total", "Simulated total", "{:.0f}", " yd"),
     ("tempo", "Swing tempo", "{:.1f}", ""),
     ("backswing", "Backswing time", "{:.2f}", " s"),
     ("downswing", "Downswing time", "{:.2f}", " s"),

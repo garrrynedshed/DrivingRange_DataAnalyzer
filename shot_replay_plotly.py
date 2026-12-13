@@ -1,6 +1,6 @@
 """Shot replay in the browser (Plotly + Dash prototype): hover any point for the shot number and chosen statistics.
 
-Left: the range seen from the side. Right: the ball path seen from above, with each measured landing spot (x).
+Left: the range seen from the side. Right: the ball path seen from above, with each recorded finishing spot (x).
 Golfers, sessions and clubs can be filtered; the "Hover stats" list picks what the tooltip and table show.
 Press Play under the chart to fly every selected shot together.
 
@@ -25,7 +25,7 @@ import app_interface as ui
 from golf_physics import FLOOR, BallModel
 from golfer_profiles import GolferStore
 from graph_drivingRangeCorrelation import PALETTE, club_order
-from shot_replay import YD, prepare_shots
+from shot_replay import YD, fly, prepare_shots
 from shot_stats import DEFAULT_STATS, STAT, STATS, format_stat
 
 ROOT = Path(__file__).resolve().parent
@@ -64,10 +64,7 @@ def set_data(shots, skipped=0, model=None):
 def sim(sid):
     """Simulated flight of one shot, resampled every SAMPLE_S seconds and converted to yards."""
     if sid not in SIMS:
-        r = SHOTS.loc[sid]
-        density = r.air_density if pd.notna(r.air_density) else 1.2
-        temp_c = (r.temp_f - 32) * 5 / 9 if pd.notna(r.temp_f) else 20.0
-        s = MODEL.simulate(r.ball_speed, r.launch, r.launch_dir, r.spin_sim, r.axis_sim, density, temp_c)
+        s = fly(MODEL, SHOTS.loc[sid])
         t = np.append(np.arange(0.0, s["t"][-1], SAMPLE_S), s["t"][-1])
         idx = np.minimum(np.searchsorted(s["t"], t), len(s["t"]) - 1)
         x, y, z = s["x"][idx], s["y"][idx], s["z"][idx]
@@ -127,20 +124,22 @@ def build_figure(ids, stats, color_by):
                                  hovertemplate=tooltip(sid, stats, top_line), **common), row=1, col=2)
         shown.add(k)
     n_paths = len(fig.data)
-    for sid in ids:  # measured landing spots, drawn on top
+    for sid in ids:  # recorded finishing spots, drawn on top
         r = SHOTS.loc[sid]
         k = r[key_col]
-        if pd.notna(r.lateral) and pd.notna(r.carry):
-            fig.add_trace(go.Scatter(x=[r.lateral], y=[r.carry], mode="markers", legendgroup=k, showlegend=False,
+        if pd.notna(r.side):
+            spot = ui.TEXT["replay_landing_spot" if pd.isna(r.total) else "replay_measured_spot"]
+            down = np.sqrt(max(r.distance ** 2 - r.side ** 2, 0.0))  # the distance is measured along the shot's line
+            fig.add_trace(go.Scatter(x=[r.side], y=[down], mode="markers", legendgroup=k, showlegend=False,
                                      marker=dict(symbol="x", size=9, color=color[k], line_width=1),
-                                     hovertemplate=tooltip(sid, stats, "Measured landing spot")), row=1, col=2)
+                                     hovertemplate=tooltip(sid, stats, spot)), row=1, col=2)
 
     # scene: range markers, fairway band and target line
-    far = max(100.0, max(float(s["dist"].max()) for s in sims.values()), float(SHOTS.loc[ids, "total"].max()))
+    far = max(100.0, max(float(s["dist"].max()) for s in sims.values()), float(SHOTS.loc[ids, "distance"].max()))
     far = float(np.ceil(far * 1.08 / 50) * 50)
     high = max(10.0, max(float(s["h"].max()) for s in sims.values())) * 1.15
     lat = max(30.0, float(np.ceil(max(np.abs(s["lat"]).max() for s in sims.values()) / 10) * 10 + 10),
-              float(np.nan_to_num(SHOTS.loc[ids, "lateral"].abs().max())) + 10)
+              float(np.nan_to_num(SHOTS.loc[ids, "side"].abs().max())) + 10)
     fig.add_hrect(y0=-0.06 * high, y1=0, fillcolor="#7cb342", line_width=0, layer="below", row=1, col=1)
     fig.add_vrect(x0=-FAIRWAY, x1=FAIRWAY, fillcolor="#d8efd8", opacity=0.7, line_width=0, layer="below", row=1, col=2)
     fig.add_vline(x=0, line=dict(color="#1b5e20", width=1.5), row=1, col=2)

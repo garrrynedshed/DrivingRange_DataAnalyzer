@@ -1,4 +1,5 @@
 """Shot replay window: replays each shot's ball flight (OpenShotGolf physics) with the club face and ball path.
+The ball lands at the shot's recorded carry and rolls to its recorded total distance.
 
 Left: the driving range seen from the side, with yardage markers and the live distance.
 Right, stacked: the club face and club path at impact, and the ball path seen from above.
@@ -20,6 +21,7 @@ from matplotlib.patches import Circle, Polygon, Rectangle
 import app_interface as ui
 from golf_physics import FLOOR
 from graph_drivingRangeCorrelation import GREEN, PALETTE, club_order, label_sessions
+from shot_stats import format_stat
 
 TEXT, CFG = ui.TEXT, ui.REPLAY
 YD = 1.09361
@@ -30,10 +32,32 @@ BALL_R, HEAD_HALF, HEAD_DEPTH, SWING_BACK = 0.45, 2.2, 1.5, 6.0  # club-face pan
 def prepare_shots(sessions):
     """Combines the sessions into one table of shots that have the launch data needed to simulate them."""
     df = pd.concat(label_sessions(sessions), ignore_index=True)
-    ready = df.dropna(subset=NEEDED).sort_values("date").reset_index(drop=True)
+    ready = df.dropna(subset=NEEDED).sort_values("date", kind="stable").reset_index(drop=True)  # keeps hit order
     ready["spin_sim"] = ready.spin_sim.fillna(4500.0)
     ready["axis_sim"] = ready.axis_sim.fillna(0.0)
     return ready, len(df) - len(ready)
+
+
+def fly(model, r):
+    """Simulated flight of one shot (a row of prepare_shots), stretched along the ground so that the ball stops at the
+    recorded total and, unless the simulated ball hardly rolls, lands at the recorded carry. Without a recorded total it
+    stays as simulated. `carry_m` and `total_m` are always the simulation's own."""
+    density = r.air_density if pd.notna(r.air_density) else 1.2
+    temp_c = (r.temp_f - 32) * 5 / 9 if pd.notna(r.temp_f) else 20.0
+    s = model.simulate(r.ball_speed, r.launch, r.launch_dir, r.spin_sim, r.axis_sim, density, temp_c)
+    carry, total, land, stop = s["carry_m"], s["total_m"], r.carry / YD, r.total / YD
+    if pd.isna(stop) or total <= 0:
+        return s
+    far = np.hypot(s["x"], s["z"])
+    if total - carry >= 1 and stop > land:
+        fitted = np.interp(far, [0, carry, total], [0, land, stop])
+        longer = max(1.0, (stop - land) / (total - carry))  # takes more time too, or the ball would speed up on landing
+        s["t"] = np.where(s["t"] > s["flight_s"], s["flight_s"] + (s["t"] - s["flight_s"]) * longer, s["t"])
+    else:  # the simulated ball hardly rolls, so there is no roll to stretch
+        fitted = far * stop / total
+    scale = np.divide(fitted, far, out=np.ones_like(far), where=far > 0)
+    s["x"], s["z"] = s["x"] * scale, s["z"] * scale
+    return s
 
 
 class CheckTree(ttk.Frame):
@@ -197,7 +221,8 @@ class ReplayWindow(tk.Toplevel):
             rows = sub[sub.club == club]
             if rows.empty:
                 continue
-            kids = [(r.Index, f"{r.player}  {r.date:%b %d %H:%M}  |  {r.ball_speed:.0f} mph  |  carry {r.carry:.0f} yd")
+            kids = [(r.Index, f"{r.player}  {r.date:%b %d %H:%M}  |  {r.ball_speed:.0f} mph  |  "
+                             f"{'carry' if pd.isna(r.total) else 'total'} {r.distance:.0f} yd")
                     for r in rows.itertuples()]
             groups.append((club, f"{club}  ({len(rows)} shots)", kids))
         self.tree_clubs.set_items(groups)
@@ -260,7 +285,7 @@ class ReplayWindow(tk.Toplevel):
     def draw_scene(self):
         self.art = {}
         shown = self.shots.loc[self.active] if self.active else self.shots
-        far = max(100.0, float(np.nanmax(np.r_[shown.total.fillna(0), shown.carry.fillna(0)])) * 1.1)
+        far = max(100.0, float(shown.distance.max()) * 1.1)
         far = math.ceil(far / 50) * 50
         high = max(10.0, float(shown.apex_yd.max())) * 1.3
         miss = shown.lateral_abs.max()
@@ -305,10 +330,7 @@ class ReplayWindow(tk.Toplevel):
     # ------------------------------------------------------------------ simulation and drawing
     def get_sim(self, sid):
         if sid not in self.sims:
-            r = self.rows[sid]
-            density = r.air_density if pd.notna(r.air_density) else 1.2
-            temp_c = (r.temp_f - 32) * 5 / 9 if pd.notna(r.temp_f) else 20.0
-            s = self.model.simulate(r.ball_speed, r.launch, r.launch_dir, r.spin_sim, r.axis_sim, density, temp_c)
+            s = fly(self.model, self.rows[sid])
             s["dist"], s["h"] = np.hypot(s["x"], s["z"]) * YD, (s["y"] - FLOOR) * YD
             s["lat"], s["down"] = s["z"] * YD, s["x"] * YD
             self.sims[sid] = s
@@ -318,12 +340,13 @@ class ReplayWindow(tk.Toplevel):
         if sid not in self.art:
             r = self.rows[sid]
             c = self.color_of(r)
+            down = math.sqrt(max(r.distance ** 2 - r.side ** 2, 0.0))  # the distance is measured along the shot's line
             a = dict(
                 side=self.ax_range.plot([], [], color=c, lw=2, alpha=0.9, zorder=4)[0],
                 dot=self.ax_range.plot([], [], "o", color=c, ms=7, mec="white", zorder=6)[0],
                 top=self.ax_path.plot([], [], color=c, lw=2, zorder=3)[0],
                 topdot=self.ax_path.plot([], [], "o", color=c, ms=7, mec="white", zorder=5)[0],
-                meas=self.ax_path.plot([r.lateral], [r.carry], "x", color=c, ms=8, mew=2, alpha=0.7, zorder=4)[0],
+                meas=self.ax_path.plot([r.side], [down], "x", color=c, ms=8, mew=2, alpha=0.7, zorder=4)[0],
                 head=Polygon(np.zeros((4, 2)), closed=True, fc=c, ec="#333333", alpha=0.85, zorder=6),
                 shaft=self.ax_face.plot([], [], color="#555555", lw=2.5, zorder=4)[0],
                 line=self.ax_face.plot([], [], color=c, ls=":", lw=1, zorder=2)[0],
@@ -426,12 +449,13 @@ class ReplayWindow(tk.Toplevel):
     def write_readout(self, sid, n):
         r, sim = self.rows[sid], self.get_sim(sid)
         i = max(n - 1, 0)
+        total = (f"not recorded (simulated {sim['total_m'] * YD:.0f} yd)" if pd.isna(r.total)
+                 else format_stat("total", r.total))
         self.readout.set_text(
             f"{r.player} | {r.club} | {r.session}\n"
             f"Ball {r.ball_speed:.0f} mph   Launch {r.launch:.1f} deg   Spin {r.spin_sim:,.0f} rpm\n"
             f"Distance {sim['dist'][i]:4.0f} yd   Height {sim['h'][i]:3.0f} yd\n"
-            f"Carry  replay {sim['carry_m'] * YD:4.0f} | measured {r.carry:4.0f} yd\n"
-            f"Total  replay {sim['total_m'] * YD:4.0f} | measured {r.total:4.0f} yd")
+            f"Total {total}   (carry {format_stat('carry', r.carry)})")
         club = (f"Face {r.face:+.1f}\u00b0   Path {r.path:+.1f}\u00b0   Face-to-path {r.face_to_path:+.1f}\u00b0   "
                 f"Attack {r.attack:+.1f}\u00b0") if pd.notna(r.face) and pd.notna(r.path) else "No club data for this shot"
         self.face_text.set_text(club)

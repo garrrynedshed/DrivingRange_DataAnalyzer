@@ -26,7 +26,7 @@ from matplotlib.patches import Ellipse, Patch, Rectangle
 
 LANDSCAPE = (11, 8.5)
 GREEN = "#1b5e20"
-PALETTE = ["#1b6ca8", "#e07a1f", "#2a9d5c", "#8e44ad", "#c0392b", "#7f8c8d"]
+PALETTE = ["#1b6ca8", "#e07a1f", "#2a9d5c", "#8e44ad", "#c0392b", "#7f8c8d", "#1a237e", "#5d3a1a", "#00acc1"]
 FAIRWAY_HALF_WIDTH = 15  # yd either side of the target line counted as "on target"
 MISHIT_RATIO = 0.90  # smash factor below this fraction of the club's median = poor strike
 
@@ -50,7 +50,7 @@ COLS = {
 LABELS = {
     "club_speed": "Club speed", "ball_speed": "Ball speed", "smash": "Smash factor",
     "attack": "Attack angle", "path": "Club path", "face": "Club face", "face_to_path": "Face-to-path",
-    "launch": "Launch angle", "spin": "Spin rate", "carry": "Carry", "lateral_abs": "Miss (abs. left/right)",
+    "launch": "Launch angle", "spin": "Spin rate", "distance": "Total distance", "lateral_abs": "Miss (abs. left/right)",
     "tempo": "Swing tempo",
 }
 
@@ -120,7 +120,8 @@ def read_session(path):
                 if unit in table:
                     df[col] = df[col] * table[unit]
 
-    df = df.dropna(subset=["date", "club", "carry"]).sort_values("date").reset_index(drop=True)
+    # Stable: some files have times without seconds, and shots from the same minute must keep the file's order.
+    df = df.dropna(subset=["date", "club", "carry"]).sort_values("date", kind="stable").reset_index(drop=True)
     if df.empty:
         raise ValueError("no valid shots found")
     return df
@@ -136,14 +137,20 @@ def finish_session(df, source):
     df["spin_sim"] = df.spin.fillna(np.hypot(df.backspin, df.sidespin))
     df["axis_sim"] = df.spin_axis.fillna(-np.degrees(np.arctan2(df.sidespin, df.backspin)))
 
-    # Spin values pinned at the monitor's limits are not real measurements.
+    # Spin values pinned at the monitor's limits are not real measurements; the "All shots" table still lists them.
     spin_cols = ["backspin", "sidespin", "spin", "spin_axis"]
+    df = df.join(df[spin_cols].add_suffix("_raw"))
     df["spin_clamped"] = (df.backspin <= 1000.5) | (df.spin_axis.abs() >= 29.99)
     df.loc[df.spin_clamped, spin_cols] = np.nan
 
     median_smash = df.groupby("club")["smash"].transform("median")
     df["mishit"] = df.smash < MISHIT_RATIO * median_smash
-    df["lateral_abs"] = df.lateral.abs()
+    df["total"] = df.total.where(df.total > 0)  # 0 means not recorded
+    df["distance"] = df.total.fillna(df.carry)  # a file without totals still has its carry; see totals_note
+    # shortcut: Garmin's own left/right at the finish is not stored, so the line to the landing spot is extended (about
+    # 1 yd off, 7 at most); store "Total Deviation Distance" if that matters
+    df["side"] = df.lateral * (df.distance / df.carry).where(df.carry > 0, 1.0)
+    df["lateral_abs"] = df.side.abs()
     df["apex_yd"] = df.apex_ft / 3
     return df
 
@@ -154,10 +161,12 @@ def load_session(path):
 
 
 def session_fingerprint(df):
-    """Identifies a session by its readings, so the same data is recognised under any file or golfer name."""
+    """Identifies a session by its readings, so the same data is recognised under any file or golfer name and
+    whatever the order of shots with the same time."""
     keys = df[["club_speed", "ball_speed", "carry"]].round(3)
     keys.insert(0, "club", df.club)
     keys.insert(0, "date", df.date)
+    keys = keys.sort_values(list(keys.columns))
     return hashlib.sha1(keys.to_csv(index=False).encode()).hexdigest()[:16]
 
 
@@ -185,7 +194,7 @@ def from_store_frame(rows):
 
 
 def club_order(df):
-    return df.groupby("club")["carry"].mean().sort_values(ascending=False).index.tolist()
+    return df.groupby("club")["distance"].mean().sort_values(ascending=False).index.tolist()
 
 
 def summarize(df, clubs):
@@ -201,9 +210,10 @@ def summarize(df, clubs):
             attack=s.attack.mean(), path=s.path.mean(), face=s.face.mean(), face_to_path=s.face_to_path.mean(),
             launch=s.launch.mean(), launch_dir=s.launch_dir.mean(), spin=s.spin.mean(),
             carry=s.carry.mean(), carry_sd=s.carry.std(), total=s.total.mean(), apex_yd=s.apex_yd.mean(),
-            tempo=s.tempo.mean(), lateral_sd=g.lateral.std(),
-            within=(g.lateral.abs() <= w).mean() * 100,
-            left=(g.lateral < -w).mean() * 100, right=(g.lateral > w).mean() * 100,
+            distance=s.distance.mean(), distance_sd=s.distance.std(),
+            tempo=s.tempo.mean(), lateral_sd=g.side.std(),
+            within=(g.side.abs() <= w).mean() * 100,
+            left=(g.side < -w).mean() * 100, right=(g.side > w).mean() * 100,
         ))
     return pd.DataFrame(rows).set_index("club")
 
@@ -220,9 +230,9 @@ def build_findings(df, st, lefty=False):
         n = int(s.shots)
 
         if s.mishits / n >= 0.10:
-            lost = s.carry - g[g.mishit].carry.mean()
+            lost = s.distance - g[g.mishit].distance.mean()
             out.append((2 if s.mishits / n >= 0.15 else 1, club,
-                        f"{int(s.mishits)} of {n} shots ({s.mishits / n:.0%}) were poor strikes and carried "
+                        f"{int(s.mishits)} of {n} shots ({s.mishits / n:.0%}) were poor strikes and finished "
                         f"about {lost:.0f} yd shorter than your solid ones.",
                         "Use face spray or impact tape to find your strike pattern and work on centre contact "
                         "before adding speed."))
@@ -306,20 +316,20 @@ def build_findings(df, st, lefty=False):
             out.append((1, club, f"Swing tempo averages {s.tempo:.1f}:1 (backswing:downswing; a 3:1 rhythm is typical).",
                         "Use a metronome or count 'one-two-three-hit' to settle your rhythm."))
 
-    ordered = st.sort_values("carry", ascending=False)
+    ordered = st.sort_values("distance", ascending=False)
     for (a, sa), (c, sc) in zip(ordered.iterrows(), list(ordered.iterrows())[1:]):
-        if sa.carry - sc.carry < 10:
-            out.append((1, f"{a} / {c}", f"{a} and {c} carry only {sa.carry - sc.carry:.0f} yd apart.",
+        if sa.distance - sc.distance < 10:
+            out.append((1, f"{a} / {c}", f"{a} and {c} finish only {sa.distance - sc.distance:.0f} yd apart.",
                         "Overlapping distances make club selection hard; revisit your strike and gapping."))
 
     solid = df[~df.mishit]
     keys = ["club_speed", "smash", "attack", "path", "face", "face_to_path", "launch", "spin", "tempo"]
-    z = solid.groupby("club")[keys + ["carry"]].transform(lambda c: (c - c.mean()) / c.std(ddof=0))
-    r = z.corr()["carry"].drop("carry").dropna()
+    z = solid.groupby("club")[keys + ["distance"]].transform(lambda c: (c - c.mean()) / c.std(ddof=0))
+    r = z.corr()["distance"].drop("distance").dropna()
     if len(solid) >= 20 and not r.empty:
         top = r.reindex(r.abs().sort_values(ascending=False).index).head(2)
         txt = ", ".join(f"{LABELS[k].lower()} (r={v:+.2f})" for k, v in top.items())
-        out.append((0, "All clubs", f"Within each club, carry distance moves most with {txt}.",
+        out.append((0, "All clubs", f"Within each club, total distance moves most with {txt}.",
                     "See the correlation page; improve these first for the biggest distance gain."))
     return sorted(out, key=lambda f: -f[0])
 
@@ -333,16 +343,26 @@ def new_page(title, note=None):
     return fig
 
 
+def per_shot(draw, x, y, **kw):
+    """Draws one mark per shot with ax.scatter or ax.bar and notes which shots they are, for clicks in the session viewer."""
+    marks = draw(x, y, **kw)
+    marks.shots, marks.columns = y.index, (getattr(x, "name", None), y.name)
+    return marks
+
+
 def scatter_club(ax, g, x, y, color, label):
     solid, bad = g[~g.mishit], g[g.mishit]
-    ax.scatter(solid[x], solid[y], color=color, s=42, edgecolor="white", linewidth=0.6, label=label, zorder=3)
-    ax.scatter(bad[x], bad[y], color=color, marker="x", s=55, linewidth=1.8, zorder=3)
+    per_shot(ax.scatter, solid[x], solid[y], color=color, s=42, edgecolor="white", linewidth=0.6, label=label, zorder=3)
+    per_shot(ax.scatter, bad[x], bad[y], color=color, marker="x", s=55, linewidth=1.8, zorder=3)
 
 
-def club_legend(ax, loc="best"):
-    handles, labels = ax.get_legend_handles_labels()
-    handles.append(Line2D([], [], marker="x", color="#444444", linestyle="", label="poor strike"))
-    ax.legend(handles=handles, loc=loc, fontsize=8, frameon=True)
+def club_legend(ax, poor=True):
+    """One legend for the whole page, in its top right corner where it covers no shots."""
+    handles, _ = ax.get_legend_handles_labels()
+    if poor:
+        handles.append(Line2D([], [], marker="x", color="#444444", linestyle="", label="poor strike"))
+    ax.figure.legend(handles=handles, loc="upper right", bbox_to_anchor=(0.98, 0.995), ncol=(len(handles) + 1) // 2,
+                     fontsize=8, frameon=False, columnspacing=1.2, handletextpad=0.4)
 
 
 def draw_ellipse(ax, x, y, color, coverage=0.8):
@@ -424,7 +444,7 @@ def page_summary(df, st, clubs, lefty=False):
 
 def page_dispersion(df, st, clubs, colors):
     w = FAIRWAY_HALF_WIDTH
-    fig = new_page("Shot Dispersion", f"Where each shot finished (carry). Dashed ellipses hold ~80% of solid strikes; "
+    fig = new_page("Shot Dispersion", f"Where each shot finished (total distance). Dashed ellipses hold ~80% of solid strikes; "
                                       f"green corridor = +/-{w} yd of the target line; x = poor strike.")
     gs = fig.add_gridspec(1, 2, width_ratios=[2.2, 1], left=0.07, right=0.97, top=0.86, bottom=0.2, wspace=0.22)
     ax = fig.add_subplot(gs[0])
@@ -432,13 +452,13 @@ def page_dispersion(df, st, clubs, colors):
     ax.axvline(0, color=GREEN, linewidth=1.5, zorder=1)
     for club in clubs:
         g = df[df.club == club]
-        scatter_club(ax, g, "lateral", "carry", colors[club], club)
-        draw_ellipse(ax, g[~g.mishit].lateral, g[~g.mishit].carry, colors[club])
-    lim = max(30, np.ceil(df.lateral.abs().max() / 10) * 10 + 5)
-    ax.set(xlim=(-lim, lim), ylim=(0, df.carry.max() * 1.1), ylabel="Carry distance (yd)",
+        scatter_club(ax, g, "side", "distance", colors[club], club)
+        draw_ellipse(ax, g[~g.mishit].side, g[~g.mishit].distance, colors[club])
+    lim = max(30, np.ceil(df.side.abs().max() / 10) * 10 + 5)
+    ax.set(xlim=(-lim, lim), ylim=(0, df.distance.max() * 1.1), ylabel="Total distance (yd)",
            xlabel="<- Left        distance from target line (yd)        Right ->")
     style(ax)
-    club_legend(ax, "lower left")
+    club_legend(ax)
 
     ax2 = fig.add_subplot(gs[1])
     y = np.arange(len(clubs))[::-1]
@@ -455,38 +475,44 @@ def page_dispersion(df, st, clubs, colors):
 
 def page_distance(df, st, clubs, colors):
     fig = new_page("Distance, Trajectory & Gapping",
-                   "Average ball flight per club (illustrative shape, vertical scale exaggerated) and carry/total yardages.")
-    gs = fig.add_gridspec(1, 2, left=0.07, right=0.97, top=0.85, bottom=0.12, wspace=0.2)
+                   "Average ball flight and roll per club (illustrative shape, vertical scale exaggerated) and total/carry yardages.")
+    gs = fig.add_gridspec(1, 2, left=0.07, right=0.97, top=0.83, bottom=0.17 if len(clubs) > 5 else 0.12, wspace=0.2)
     ax = fig.add_subplot(gs[0])
     for i, (club, s) in enumerate(st.iterrows()):
         u = np.linspace(0, 1, 80)
         v = u ** 1.3  # puts the apex at ~60% of carry
         ax.plot(u * s.carry, 4 * s.apex_yd * v * (1 - v), color=colors[club], linewidth=2.5, label=club)
-        ax.annotate(f"{s.carry:.0f} yd", (s.carry, 0), textcoords="offset points", xytext=(0, 6 + 12 * (i % 2)),
+        ax.plot([s.carry, s.distance], [0, 0], "o-", color=colors[club], linewidth=2.5, markevery=[1], zorder=4)  # roll
+        ax.annotate(f"{s.distance:.0f} yd", (s.distance, 0), textcoords="offset points", xytext=(0, 6 + 12 * (i % 2)),
                     ha="center", fontsize=8, color=colors[club])
     ax.axhline(0, color="#795548", linewidth=3)
-    ax.set(xlabel="Carry distance (yd)", ylabel="Height (yd)", title="Average trajectory (solid strikes)",
+    ax.set(xlabel="Distance (yd)", ylabel="Height (yd)", title="Average flight and roll to the total (solid strikes)",
            ylim=(-1, None))
     style(ax)
-    ax.legend(fontsize=8)
+    club_legend(ax, poor=False)
 
     ax2 = fig.add_subplot(gs[1])
     x = np.arange(len(clubs))
-    ax2.bar(x, st.total, width=0.7, color=[colors[c] for c in clubs], alpha=0.3, label="Total")
-    ax2.bar(x, st.carry, width=0.45, yerr=st.carry_sd, capsize=5, color=[colors[c] for c in clubs], label="Carry (+/-1 SD)")
+    ax2.bar(x, st.distance, width=0.7, yerr=st.distance_sd, capsize=5, color=[colors[c] for c in clubs],
+            label="Total (+/-1 SD)")
+    ax2.bar(x, st.carry, width=0.45, color=(1, 1, 1, 0.45), edgecolor="#555555", linewidth=0.8, label="Carry")
     for xi, (_, s) in zip(x, st.iterrows()):
-        ax2.text(xi, s.carry / 2, f"{s.carry:.0f}", ha="center", color="white", fontweight="bold")
-        ax2.text(xi, s.total + 2, f"{s.total:.0f}", ha="center", fontsize=9)
-    ax2.set(xticks=x, xticklabels=clubs, ylabel="Distance (yd)", title="Carry vs total (solid strikes)")
+        ax2.text(xi, s.carry / 2, f"{s.carry:.0f}", ha="center", fontsize=9)
+        ax2.text(xi + 0.06, s.distance + 2, f"{s.distance:.0f}", ha="left", fontweight="bold")
+    ax2.set(xticks=x, xticklabels=clubs, ylabel="Distance (yd)")
+    ax2.tick_params(axis="x", labelrotation=20 if len(clubs) > 5 else 0)
+    ax2.set_title("Total and carry (solid strikes)", pad=22)
     style(ax2)
-    ax2.legend(fontsize=8)
-    gaps = [f"{a} -> {b}: {st.carry[a] - st.carry[b]:.0f} yd" for a, b in zip(clubs, clubs[1:])]
+    ax2.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=2, fontsize=8, frameon=False)
+    gaps = [f"{a} -> {b}: {st.distance[a] - st.distance[b]:.0f} yd" for a, b in zip(clubs, clubs[1:])]
     if gaps:
-        fig.text(0.04, 0.045, "Carry gaps: " + "   |   ".join(gaps), fontsize=10, fontweight="bold", color=GREEN)
+        rows = ["   |   ".join(gaps[i:i + 3]) for i in range(0, len(gaps), 3)]
+        fig.text(0.04, 0.035, "Total distance gaps: " + "\n".join(rows), fontsize=10, fontweight="bold", color=GREEN)
     return fig
 
 
 def page_strike(df, st, clubs, colors, lefty=False):
+    """lefty=None: left- and right-handers on one page, so the curves are not called fade or draw."""
     fig = new_page("Strike Quality & Delivery",
                    "How cleanly and on what line the club meets the ball. x = poor strike; shaded areas / dotted lines = reference values.")
     gs = fig.add_gridspec(2, 2, left=0.07, right=0.97, top=0.85, bottom=0.08, hspace=0.4, wspace=0.22)
@@ -500,7 +526,6 @@ def page_strike(df, st, clubs, colors, lefty=False):
             ax.axhline(b["smash"], color=colors[club], linestyle=":", linewidth=1.3)
     ax.set(xlabel="Club speed (mph)", ylabel="Smash factor", title="Energy transfer (ball speed / club speed)")
     style(ax)
-    club_legend(ax)
 
     ax = fig.add_subplot(gs[0, 1])
     for i, club in enumerate(clubs):
@@ -509,11 +534,13 @@ def page_strike(df, st, clubs, colors, lefty=False):
         if b:
             ax.add_patch(Rectangle((i - 0.4, b["attack"][0]), 0.8, b["attack"][1] - b["attack"][0],
                                    color="#a5d6a7", alpha=0.5, zorder=0))
-        ax.scatter(i + rng.uniform(-0.15, 0.15, len(g)), g.attack, color=colors[club], s=35, edgecolor="white", zorder=3)
+        per_shot(ax.scatter, i + rng.uniform(-0.15, 0.15, len(g)), g.attack, color=colors[club], s=35, edgecolor="white",
+                 zorder=3)
         ax.scatter(i, g[~g.mishit].attack.mean(), marker="D", color="black", s=45, zorder=4)
     ax.axhline(0, color="#999999", linewidth=1)
     ax.set(xticks=range(len(clubs)), xticklabels=clubs, ylabel="Attack angle (deg)",
            title="Angle of attack (diamond = mean, green = reference)")
+    ax.tick_params(axis="x", labelrotation=20 if len(clubs) > 5 else 0)  # more club names than fit side by side
     style(ax)
 
     ax = fig.add_subplot(gs[1, 0])
@@ -525,7 +552,7 @@ def page_strike(df, st, clubs, colors, lefty=False):
                                    b["launch"][1] - b["launch"][0], color=colors[club], alpha=0.12, zorder=0))
     ax.set(xlabel="Spin rate (rpm)", ylabel="Launch angle (deg)", title="Launch vs spin (shaded = reference window)")
     style(ax)
-    club_legend(ax, "upper right")
+    club_legend(ax)
 
     ax = fig.add_subplot(gs[1, 1])
     d = df.dropna(subset=["path", "face"])
@@ -540,8 +567,11 @@ def page_strike(df, st, clubs, colors, lefty=False):
     # A face right of the path curves the ball right: fade/slice for a righty, draw/hook for a lefty.
     above, below = ("closed", "open") if lefty else ("open", "closed")
     right_shape, left_shape = ("draw / hook", "fade / slice") if lefty else ("fade / slice", "draw / hook")
-    ax.text(-lim * 0.95, lim * 0.85, f"face {above} to path\n(curves right: {right_shape})", fontsize=8, color="#b71c1c")
-    ax.text(lim * 0.1, -lim * 0.85, f"face {below} to path\n(curves left: {left_shape})", fontsize=8, color="#0d47a1")
+    texts = (f"face {above} to path\n(curves right: {right_shape})", f"face {below} to path\n(curves left: {left_shape})")
+    if lefty is None:
+        texts = "face right of path\n(curves right)", "face left of path\n(curves left)"
+    ax.text(-lim * 0.95, lim * 0.85, texts[0], fontsize=8, color="#b71c1c")
+    ax.text(lim * 0.1, -lim * 0.85, texts[1], fontsize=8, color="#0d47a1")
     ax.set(xlim=(-lim, lim), ylim=(-lim, lim), xlabel="Club path (deg, + = right of target)",
            ylabel="Club face (deg, + = right of target)", title="Face vs path (diagonal = no curve)")
     style(ax)
@@ -556,18 +586,18 @@ def page_trends(df, st, clubs, colors):
     ax.plot(df.shot_no, df.club_speed, color="#bbbbbb", linewidth=1, zorder=1)
     for club in clubs:
         g = df[df.club == club]
-        ax.scatter(g.shot_no, g.club_speed, color=colors[club], s=35, label=club, zorder=3)
+        per_shot(ax.scatter, g.shot_no, g.club_speed, color=colors[club], s=35, label=club, zorder=3)
     ax.set(xlabel="Shot number", ylabel="Club speed (mph)", title="Club speed through the session")
     style(ax)
-    ax.legend(fontsize=8)
+    club_legend(ax)
 
     ax = fig.add_subplot(gs[0, 1])
-    dev = df.carry - df.club.map(st.carry)
-    ax.bar(df.shot_no, dev, color=df.club.map(colors), alpha=0.85)
-    ax.bar(df.shot_no[df.mishit], dev[df.mishit], color="none", edgecolor="black", hatch="///", linewidth=0.8)
+    dev = df.distance - df.club.map(st.distance)
+    per_shot(ax.bar, df.shot_no, dev, color=df.club.map(colors), alpha=0.85)
+    per_shot(ax.bar, df.shot_no[df.mishit], dev[df.mishit], color="none", edgecolor="black", hatch="///", linewidth=0.8)
     ax.axhline(0, color="#555555", linewidth=1)
-    ax.set(xlabel="Shot number", ylabel="Carry vs club average (yd)",
-           title="Carry consistency (hatched = poor strike)")
+    ax.set(xlabel="Shot number", ylabel="Total vs club average (yd)",
+           title="Total distance consistency (hatched = poor strike)")
     style(ax)
 
     ax = fig.add_subplot(gs[1, 0])
@@ -576,10 +606,12 @@ def page_trends(df, st, clubs, colors):
     ax.axhline(3.0, color=GREEN, linestyle="--", linewidth=1)
     for i, club in enumerate(clubs):
         g = df[(df.club == club) & df.tempo.notna()]
-        ax.scatter(i + rng.uniform(-0.15, 0.15, len(g)), g.tempo, color=colors[club], s=35, edgecolor="white", zorder=3)
+        per_shot(ax.scatter, i + rng.uniform(-0.15, 0.15, len(g)), g.tempo, color=colors[club], s=35, edgecolor="white",
+                 zorder=3)
         ax.scatter(i, g.tempo.mean(), marker="D", color="black", s=45, zorder=4)
     ax.set(xticks=range(len(clubs)), xticklabels=clubs, ylabel="Tempo (backswing : downswing)",
            title="Swing tempo (green = 2.5-3.5, dashed = 3:1)")
+    ax.tick_params(axis="x", labelrotation=20 if len(clubs) > 5 else 0)
     style(ax)
 
     ax = fig.add_subplot(gs[1, 1])
@@ -599,7 +631,7 @@ def page_correlation(df):
     fig = new_page("What Drives Your Distance and Accuracy?",
                    "Correlations after removing club-to-club differences (each metric z-scored within its club, solid strikes only).")
     keys = ["club_speed", "ball_speed", "smash", "attack", "path", "face", "face_to_path", "launch", "spin",
-            "tempo", "carry", "lateral_abs"]
+            "tempo", "distance", "lateral_abs"]
     solid = df[~df.mishit]
     z = solid.groupby("club")[keys].transform(lambda c: (c - c.mean()) / c.std(ddof=0))
     corr = z.corr()
@@ -618,9 +650,9 @@ def page_correlation(df):
     fig.colorbar(im, ax=ax, fraction=0.046, pad=0.03)
 
     inner = gs[1].subgridspec(2, 1, hspace=0.55)
-    for k, (target, title) in enumerate((("carry", "Linked to carry distance"), ("lateral_abs", "Linked to missing the line"))):
+    for k, (target, title) in enumerate((("distance", "Linked to total distance"), ("lateral_abs", "Linked to missing the line"))):
         ax = fig.add_subplot(inner[k])
-        r = corr[target].drop([target, "lateral_abs" if target == "carry" else "carry"], errors="ignore").dropna().sort_values()
+        r = corr[target].drop([target, "lateral_abs" if target == "distance" else "distance"], errors="ignore").dropna().sort_values()
         ax.barh([LABELS[i] for i in r.index], r.values, color=["#c0392b" if v < 0 else "#2a9d5c" for v in r.values])
         ax.axvline(0, color="#555555", linewidth=0.8)
         ax.set(xlim=(-1, 1), title=title)
@@ -689,7 +721,7 @@ def action_plan_sections(df, st, findings, lefty=False):
 
 # ----------------------------------------------------------------------------- multi-session comparison
 TREND_METRICS = [
-    ("carry", "Carry (yd)"), ("club_speed", "Club speed (mph)"), ("smash", "Smash factor"),
+    ("total", "Total (yd)"), ("club_speed", "Club speed (mph)"), ("smash", "Smash factor"),
     ("attack", "Attack angle (deg)"), ("within", f"% within +/-{FAIRWAY_HALF_WIDTH} yd of target"),
     ("lateral_sd", "Lateral spread, 1 SD (yd)"),
 ]
@@ -736,13 +768,13 @@ def page_progress_trends(ss, sessions, clubs, colors):
 
 def page_dispersion_compare(df, sessions, clubs):
     w = FAIRWAY_HALF_WIDTH
-    fig = new_page("Dispersion by Session", f"One panel per club, coloured by session. Dashed ellipses hold ~80% of "
+    fig = new_page("Dispersion by Session", f"Where each shot finished, per club and session. Dashed ellipses hold ~80% of "
                                            f"solid strikes; green corridor = +/-{w} yd; x = poor strike.")
     cols = min(3, len(clubs))
     gs = fig.add_gridspec(int(np.ceil(len(clubs) / cols)), cols, left=0.07, right=0.97, top=0.87, bottom=0.16,
                           hspace=0.4, wspace=0.25)
     scol = {s: PALETTE[i % len(PALETTE)] for i, s in enumerate(sessions)}
-    lim = max(30, np.ceil(df.lateral.abs().max() / 10) * 10 + 5)
+    lim = max(30, np.ceil(df.side.abs().max() / 10) * 10 + 5)
     for k, club in enumerate(clubs):
         ax = fig.add_subplot(gs[k // cols, k % cols])
         ax.axvspan(-w, w, color="#d8efd8", alpha=0.7, zorder=0)
@@ -752,12 +784,12 @@ def page_dispersion_compare(df, sessions, clubs):
             if g.empty:
                 continue
             solid, bad = g[~g.mishit], g[g.mishit]
-            ax.scatter(solid.lateral, solid.carry, color=scol[s], s=30, edgecolor="white", linewidth=0.5, zorder=3)
-            ax.scatter(bad.lateral, bad.carry, color=scol[s], marker="x", s=45, linewidth=1.6, zorder=3)
-            draw_ellipse(ax, solid.lateral, solid.carry, scol[s])
-        carry = df[df.club == club].carry
-        ax.set(title=club, xlim=(-lim, lim), ylim=(max(0, carry.min() * 0.85), carry.max() * 1.1),
-               xlabel="<- Left   yd   Right ->", ylabel="Carry (yd)")
+            ax.scatter(solid.side, solid.distance, color=scol[s], s=30, edgecolor="white", linewidth=0.5, zorder=3)
+            ax.scatter(bad.side, bad.distance, color=scol[s], marker="x", s=45, linewidth=1.6, zorder=3)
+            draw_ellipse(ax, solid.side, solid.distance, scol[s])
+        total = df[df.club == club].distance
+        ax.set(title=club, xlim=(-lim, lim), ylim=(max(0, total.min() * 0.85), total.max() * 1.1),
+               xlabel="<- Left   yd   Right ->", ylabel="Total (yd)")
         style(ax)
     fig.legend(handles=[Line2D([], [], marker="o", color=scol[s], linestyle="", label=s) for s in sessions],
                loc="lower center", bbox_to_anchor=(0.5, 0.03), ncol=min(6, len(sessions)), fontsize=9, frameon=False)
@@ -766,7 +798,7 @@ def page_dispersion_compare(df, sessions, clubs):
 
 def comparison_table_pages(ss, rows_per_page=18, label="Session", title="Session-by-Session Comparison"):
     t = ss.reset_index()
-    t["club"] = pd.Categorical(t.club, ss.groupby("club").carry.mean().sort_values(ascending=False).index, ordered=True)
+    t["club"] = pd.Categorical(t.club, ss.groupby("club").distance.mean().sort_values(ascending=False).index, ordered=True)
     t = t.sort_values("club", kind="stable").reset_index(drop=True)
 
     def f(col, fmt):
@@ -791,8 +823,51 @@ def comparison_table_pages(ss, rows_per_page=18, label="Session", title="Session
         yield fig
 
 
+# Column headings and number formats of the "All shots" table: every reading in COLS.
+SHOT_COLUMNS = {
+    "club_speed": ("Club\nspeed\nmph", ".1f"), "ball_speed": ("Ball\nspeed\nmph", ".1f"),
+    "smash": ("Smash\nfactor", ".2f"), "attack": ("Attack\nangle\ndeg", "+.1f"),
+    "path": ("Club\npath\ndeg", "+.1f"), "face": ("Club\nface\ndeg", "+.1f"),
+    "face_to_path": ("Face\nto path\ndeg", "+.1f"), "launch": ("Launch\nangle\ndeg", ".1f"),
+    "launch_dir": ("Launch\ndir.\ndeg", "+.1f"), "backspin": ("Back-\nspin\nrpm", ",.0f"),
+    "sidespin": ("Side-\nspin\nrpm", "+,.0f"), "spin": ("Spin\nrate\nrpm", ",.0f"),
+    "spin_axis": ("Spin\naxis\ndeg", "+.1f"), "apex_ft": ("Apex\nft", ".0f"), "carry": ("Carry\nyd", ".1f"),
+    "lateral": ("L/R at\ncarry\nyd", "+.1f"), "total": ("Total\nyd", ".1f"), "tempo": ("Swing\ntempo", ".1f"),
+    "backswing": ("Back-\nswing\nsec", ".2f"), "downswing": ("Down-\nswing\nsec", ".2f"),
+    "temp_f": ("Temp.\nF", ".0f"), "humidity": ("Humid.\n%", ".0f"), "air_density": ("Air\ndens.\nkg/m3", ".3f"),
+}
+
+
+def shot_table_pages(df, rows_per_page=32):
+    """Every shot of one session, one row per shot in the order they were hit."""
+    disp = pd.DataFrame({"#": df.shot_no.astype(str), "Time": df.date.dt.strftime("%m-%d %H:%M:%S"),
+                         "Club": df.club, "Spin\ntype": df.spin_type.fillna("-")})
+    for col, (heading, fmt) in SHOT_COLUMNS.items():
+        raw = f"{col}_raw"
+        disp[heading] = df[raw if raw in df else col].map(lambda v: "-" if pd.isna(v) else format(v, fmt))
+        if raw in df:
+            disp.loc[df.spin_clamped, heading] += "*"
+    for start in range(0, len(disp), rows_per_page):
+        chunk = disp.iloc[start:start + rows_per_page]
+        fig = new_page("All Shots" + (" (cont.)" if start else ""),
+                       f"{df.player.iloc[0]} | {df.date.min():%Y-%m-%d %H:%M} | shots {start + 1}-{start + len(chunk)} "
+                       f"of {len(df)} | {df.source.iloc[0]}")
+        ax = fig.add_axes([0.02, 0.07, 0.96, 0.82])
+        ax.axis("off")
+        h = (len(chunk) + 2) / (rows_per_page + 2)  # the heading row is as tall as two shots
+        tbl = ax.table(cellText=chunk.values, colLabels=chunk.columns, cellLoc="center", bbox=[0, 1 - h, 1, h],
+                       colWidths=[0.022, 0.07, 0.072, 0.05] + [0.786 / len(SHOT_COLUMNS)] * len(SHOT_COLUMNS))
+        style_table(tbl, size=6)
+        for c in range(len(chunk.columns)):
+            tbl[0, c].set_height(tbl[0, c].get_height() * 2)
+        fig.text(0.02, 0.045, "Poor strikes included. Club path, club face, launch dir. and left/right: + is right of the target. "
+                 "-: not recorded. *: spin at the monitor's limit, left out of the spin statistics.",
+                 fontsize=7.5, color="#555555")
+        yield fig
+
+
 def progress_sections(ss, sessions, clubs):
-    metrics = [("carry", "Carry (yd)", ".0f", True), ("club_speed", "Club speed (mph)", ".1f", True),
+    metrics = [("total", "Total (yd)", ".0f", True), ("club_speed", "Club speed (mph)", ".1f", True),
                ("smash", "Smash factor", ".2f", True), ("poor_pct", "Poor strikes (%)", ".0f", False),
                ("lateral_sd", "Lateral spread, 1 SD (yd)", ".0f", False),
                ("within", f"Shots within +/-{FAIRWAY_HALF_WIDTH} yd (%)", ".0f", True)]
@@ -819,6 +894,7 @@ SINGLE_SECTIONS = {
     "summary": "Session summary", "dispersion": "Shot dispersion", "distance": "Distance, trajectory & gapping",
     "strike": "Strike quality & delivery", "trends": "Session trends & tempo",
     "correlation": "What drives distance & accuracy", "plan": "Coaching action plan",
+    "shots": "All shots (every session)",
 }
 COMPARE_SECTIONS = {
     "golfers": "Golfer comparison", "progress": "Progress across sessions",
@@ -830,12 +906,19 @@ COMPARE_SECTIONS = {
 def report_sections(n_sessions, analyses, include_each):
     """Splits the chosen analysis keys into (single-session, comparison) lists that apply to this many sessions."""
     chosen = {*SINGLE_SECTIONS, *COMPARE_SECTIONS} if analyses is None else set(analyses)
-    single = [k for k in SINGLE_SECTIONS if k in chosen] if n_sessions == 1 or include_each else []
+    each = n_sessions == 1 or include_each
+    single = [k for k in SINGLE_SECTIONS if k in chosen and (each or k == "shots")]  # shots are always listed
     multi = [k for k in COMPARE_SECTIONS if k in chosen] if n_sessions > 1 else []
     if not single and not multi:
         raise ValueError("No selected analysis applies: comparison analyses need two or more sessions, and "
                          "single-session analyses need one session (or the 'for each session' option).")
     return single, multi
+
+
+def totals_note(df):
+    """Footer text for pages about shots without a recorded total."""
+    n = int(df.total.isna().sum())
+    return f" | {n} of {len(df)} shots have no total distance: charts use their carry or leave them out" if n else ""
 
 
 def labelled_figures(titles, keys, makers, footer):
@@ -861,9 +944,11 @@ def single_figures(df, lefty, keys):
         "correlation": lambda: [page_correlation(df)],
         "plan": lambda: text_pages("Coaching Action Plan",
                                    action_plan_sections(df, st, build_findings(df, st, lefty), lefty)),
+        "shots": lambda: shot_table_pages(df),
     }
     player = df.player.iloc[0] if "player" in df else "Golfer"
-    return labelled_figures(SINGLE_SECTIONS, keys, makers, f"{player} | {df.date.min():%Y-%m-%d} driving range session")
+    return labelled_figures(SINGLE_SECTIONS, keys, makers,
+                            f"{player} | {df.date.min():%Y-%m-%d} driving range session" + totals_note(df))
 
 
 def golfer_figures(df, golfers):
@@ -892,7 +977,8 @@ def golfer_figures(df, golfers):
 
     ss = pd.concat(stats, names=["session", "club"])
     makers = {"golfers": lambda: [chart(), *comparison_table_pages(ss, label="Golfer", title="Golfer Comparison Table")]}
-    items = labelled_figures(COMPARE_SECTIONS, ["golfers"], makers, f"{len(golfers)} golfers | {', '.join(golfers)}")
+    items = labelled_figures(COMPARE_SECTIONS, ["golfers"], makers,
+                             f"{len(golfers)} golfers | {', '.join(golfers)}" + totals_note(df))
     return [(label.replace("Golfer comparison (cont.)", "Golfer comparison table"), fig) for label, fig in items]
 
 
@@ -908,7 +994,7 @@ def session_figures(df, keys):
         "changes": lambda: text_pages("Progress Since the Previous Session", progress_sections(ss, sessions, clubs)),
     }
     return labelled_figures(COMPARE_SECTIONS, keys, makers,
-                            f"{len(sessions)} sessions | {sessions[0]} to {sessions[-1]}")
+                            f"{len(sessions)} sessions | {sessions[0]} to {sessions[-1]}" + totals_note(df))
 
 
 def comparison_figures(df, keys):

@@ -27,3 +27,11 @@ local_settings.json
 
 # Live Garmin R10 sessions (written by r10_live.py, then copied into golfer_data)
 live_sessions/
+
+# Videos made while building and testing the video export
+build-evidence/
+prototypes/R1-video-export/sample.mp4
+
+# R11 idea boards stay local
+board/
+prototypes/R2-assistant/saved_tasks.json

@@ -24,6 +24,11 @@ from graph_drivingRangeCorrelation import (COMPARE_SECTIONS, SINGLE_SECTIONS, cl
                                            report_sections, session_fingerprint)
 from shot_replay import ReplayWindow, prepare_shots
 from shot_replay_interactive import InteractiveReplayWindow
+from session_viewer import SessionViewer
+from range_studio.home import Home
+from range_studio.studio import Studio
+from range_studio.flight import sample_session
+from range_studio import theme
 from r10_live import LiveWindow
 
 TEXT = ui.TEXT
@@ -49,39 +54,46 @@ class GolferDialog(tk.Toplevel):
         self.name = tk.StringVar(value=suggested)
         self.hand = tk.StringVar(value=ui.GOLFER["default"])
 
-        top = ttk.Frame(self)
+        self.configure(bg=theme.BG)
+        theme.header(self, 'Add data' if importing else 'Golfer profile')
+        top = tk.Frame(self,bg=theme.BG)
         top.pack(fill="x", padx=pad, pady=(pad, 4))
-        ttk.Label(top, text=TEXT["golfer_prompt_label"], foreground=ui.STYLE["heading_color"]).pack(side="left")
-        combo = ttk.Combobox(top, textvariable=self.name, values=store.names(), width=d["combo_width"])
-        combo.pack(side="left", padx=8)
+        theme.label(top,TEXT["golfer_prompt_label"],15,True).pack(side="left")
+        combo = ttk.Combobox(top, textvariable=self.name, values=store.names(), width=d["combo_width"],
+                             font=theme.face(15))
+        combo.pack(side="left", padx=8,ipady=3)
         combo.bind("<<ComboboxSelected>>", self.refresh)
         combo.bind("<KeyRelease>", self.refresh)
-        self.info = ttk.Label(self, foreground=ui.STYLE["hint_color"])
+        self.info = theme.label(self,'',13,False,theme.MUTED)
         self.info.pack(anchor="w", padx=pad)
 
-        body = ttk.Frame(self)
+        body = theme.block(self)
         body.pack(fill="both", expand=True, padx=pad, pady=8)
-        left = ttk.Frame(body)
-        left.pack(side="left", fill="both", expand=True)
-        ttk.Label(left, text=TEXT["past_entries_label" if importing else "past_entries_profile_label"]).pack(anchor="w")
+        left = tk.Frame(body,bg=theme.WHITE)
+        left.pack(side="left", fill="both", expand=True,padx=12,pady=12)
+        theme.label(left,TEXT["past_entries_label" if importing else "past_entries_profile_label"],
+                    13,True).pack(anchor="w",pady=(0,8))
         box = ttk.Frame(left)
         box.pack(fill="both", expand=True)
         self.entries = tk.Listbox(box, height=d["list_rows"], width=d["list_width_chars"], selectmode="extended",
-                                  exportselection=False, activestyle="none")
+                                  exportselection=False, activestyle="none",font=theme.face(13),
+                                  fg=theme.INK,bd=0,selectbackground=theme.GREEN,selectforeground=theme.WHITE)
         scroll = ttk.Scrollbar(box, command=self.entries.yview)
         self.entries.config(yscrollcommand=scroll.set)
         self.entries.pack(side="left", fill="both", expand=True)
         scroll.pack(side="left", fill="y")
-        hand = ttk.LabelFrame(body, text=TEXT["handedness_label"])
-        hand.pack(side="left", fill="y", padx=(pad, 0))
+        hand = tk.Frame(body,bg=theme.WHITE)
+        hand.pack(side="left", fill="y", padx=pad,pady=pad)
+        theme.label(hand,TEXT["handedness_label"],13,True).pack(anchor="w",pady=(0,8))
         for text, value in ((TEXT["right_label"], "right"), (TEXT["left_label"], "left")):
-            ttk.Radiobutton(hand, text=text, value=value, variable=self.hand).pack(anchor="w", padx=10, pady=4)
+            tk.Radiobutton(hand, text=text, value=value, variable=self.hand,bg=theme.WHITE,
+                           font=theme.face(13),fg=theme.INK).pack(anchor="w",pady=4)
 
-        buttons = ttk.Frame(self)
+        buttons = tk.Frame(self,bg=theme.BG)
         buttons.pack(fill="x", padx=pad, pady=(0, pad))
-        ttk.Button(buttons, text=TEXT["cancel_button"], command=self.destroy).pack(side="right")
-        ttk.Button(buttons, text=TEXT["import_button" if importing else "load_button"],
-                   command=self.ok).pack(side="right", padx=6)
+        theme.button(buttons,TEXT["import_button" if importing else "load_button"],
+                     self.ok,theme.GREEN,theme.WHITE).pack(side="right")
+        theme.button(buttons,TEXT["cancel_button"],self.destroy).pack(side="right",padx=6)
         self.bind("<Escape>", lambda _e: self.destroy())
         self.refresh()
         combo.focus_set()
@@ -132,11 +144,10 @@ class App(tk.Tk):
         super().__init__()
         win = ui.WINDOW
         self.title(win["title"])
-        self.geometry(f"{win['width']}x{win['height']}")
+        self.geometry(f"{min(win['width'], self.winfo_screenwidth()-40)}x{min(win['height'], self.winfo_screenheight()-105)}")
         self.minsize(win["min_width"], win["min_height"])
         self.resizable(win["resizable"], win["resizable"])
         self.apply_style()
-        pad = ui.STYLE["padding"]
         checked = ui.ANALYSES["default_checked"]
         self.sessions, self.meta, self.count = {}, {}, 0  # keyed by tree item id
         self.model = None  # golf physics tables, loaded on the first replay
@@ -146,61 +157,8 @@ class App(tk.Tk):
                        for k in (*SINGLE_SECTIONS, *COMPARE_SECTIONS)}
         self.status = tk.StringVar(value=TEXT["status_empty"])
         self.build_menu()
-        ttk.Label(self, textvariable=self.status, relief="sunken", anchor="w").pack(fill="x", side="bottom")
-
-        bar = ttk.Frame(self)
-        bar.pack(fill="x", padx=pad, pady=8)
-        for action, caption in ui.TOOLBAR_BUTTONS:
-            ttk.Button(bar, text=caption, command=getattr(self, action)).pack(side="left", padx=(0, 6))
-
-        cols = [c for c in ui.FILE_LIST["columns"] if c.get("visible", True)]
-        self.ticked = set()  # ids of the sessions (data files) whose box is ticked
-        self.tree = ttk.Treeview(self, columns=["tick", *[c["key"] for c in cols]], show="tree headings",
-                                 selectmode="browse", height=ui.FILE_LIST["visible_rows"])
-        self.tree.heading("#0", text="")
-        self.tree.column("#0", width=ui.FILE_LIST["expander_width"], stretch=False)
-        self.tree.heading("tick", text=ui.FILE_LIST["checkbox_header"], command=self.toggle_all)
-        self.tree.column("tick", width=ui.FILE_LIST["checkbox_width"], anchor="center", stretch=False)
-        for c in cols:
-            self.tree.heading(c["key"], text=c["title"])
-            self.tree.column(c["key"], width=c["width"], anchor="w")
-        self.bold = tkfont.nametofont("TkDefaultFont").copy()
-        self.bold.configure(weight="bold")
-        self.tree.tag_configure("golfer", font=self.bold)
-        self.tree.pack(fill="both", expand=True, padx=pad)
-        self.tree.bind("<Button-1>", self.on_click)
-        self.tree.bind("<space>", lambda _e: self.toggle(self.tree.focus()))
-        self.tree.bind("<Delete>", lambda _e: self.remove_selected())
-        self.tree.bind("<Control-a>", lambda _e: self.select_all() or "break")
-
-        if ui.HINT["visible"]:
-            ttk.Label(self, foreground=ui.STYLE["hint_color"], wraplength=ui.HINT["wraplength"],
-                      text=TEXT["hint"]).pack(fill="x", padx=pad, pady=(8, 0))
-
-        if ui.ANALYSES["visible"]:
-            pick = ttk.LabelFrame(self, text=TEXT["analyses_frame"])
-            pick.pack(fill="x", padx=pad, pady=8)
-            pick.columnconfigure((0, 1), weight=1)
-            for col, (heading, titles) in enumerate(((TEXT["single_heading"], SINGLE_SECTIONS),
-                                                     (TEXT["compare_heading"], COMPARE_SECTIONS))):
-                box = ttk.Frame(pick)
-                box.grid(row=0, column=col, sticky="nw", padx=10, pady=4)
-                ttk.Label(box, text=heading, foreground=ui.STYLE["heading_color"]).pack(anchor="w")
-                for key, title in titles.items():
-                    ttk.Checkbutton(box, text=ui.ANALYSES["captions"].get(key, title),
-                                    variable=self.checks[key]).pack(anchor="w")
-            extras = ttk.Frame(pick)
-            extras.grid(row=1, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 6))
-            ttk.Button(extras, text=TEXT["select_all"], command=lambda: self.set_checks(True)).pack(side="left")
-            ttk.Button(extras, text=TEXT["select_none"], command=lambda: self.set_checks(False)).pack(side="left", padx=6)
-            ttk.Checkbutton(extras, text=TEXT["each_checkbox"], variable=self.each).pack(side="left", padx=12)
-
-        act = ttk.Frame(self)
-        act.pack(fill="x", padx=pad, pady=(0, 8))
-        row = ttk.Frame(act)
-        row.pack(side=ui.ACTION_BUTTONS_ALIGN)
-        for action, caption in ui.ACTION_BUTTONS:
-            ttk.Button(row, text=caption, command=getattr(self, action)).pack(side="left", padx=(0, 6))
+        self.ticked = set()
+        self.home = Home(self)
 
     def apply_style(self):
         font = tkfont.nametofont("TkDefaultFont")
@@ -218,6 +176,7 @@ class App(tk.Tk):
         file_menu.add_command(label=TEXT["menu_add_folder"], command=self.add_folder)
         file_menu.add_command(label=TEXT["menu_open_profile"], command=self.open_profile)
         file_menu.add_command(label=TEXT["menu_replay"], command=self.replay)
+        file_menu.add_command(label=TEXT["menu_classic_replay"], command=self.classic_replay)
         file_menu.add_command(label=TEXT["menu_replay_interactive"], command=self.replay_interactive)
         file_menu.add_command(label=TEXT["menu_live_r10"], command=self.live_r10)
         file_menu.add_separator()
@@ -236,8 +195,21 @@ class App(tk.Tk):
         design.add_separator()
         design.add_command(label=TEXT["menu_figma_reset"], command=self.figma_reset)
         bar.add_cascade(label=TEXT["menu_design"], menu=design)
+        bar.add_command(label=TEXT["menu_assistant"], command=self.open_assistant)
         bar.add_command(label=TEXT["menu_help"], command=self.show_about)  # a plain button, no drop-down
         self.config(menu=bar)
+
+    def open_assistant(self):
+        panel = getattr(self, "assistant_panel", None)
+        if panel is not None and panel.winfo_exists():
+            panel.deiconify()
+            panel.lift()
+            return
+        folder = str(Path(__file__).resolve().parent / "prototypes" / "R2-assistant")
+        if folder not in sys.path:
+            sys.path.append(folder)
+        from panel import AssistantPanel
+        self.assistant_panel = AssistantPanel(self)
 
     def figma_path(self):
         return Path(ui.__file__).with_name(ui.FIGMA["overrides_file"])
@@ -398,6 +370,7 @@ class App(tk.Tk):
         active = [n for n in nodes if any(k in self.ticked for k in self.tree.get_children(n))]
         for node in (nodes if len(nodes) == 1 else active if len(active) == 1 else []):
             self.tree.item(node, open=True)
+        self.home.refresh()
 
     def load_entries(self, golfer, choice):
         """Lists the past entries picked in the golfer dialog; returns how many were added."""
@@ -471,6 +444,7 @@ class App(tk.Tk):
             self.sessions.pop(iid), self.meta.pop(iid)
             if self.tree.exists(node):
                 self.refresh_node(node)
+        self.home.refresh()
         self.status.set(TEXT["status_removed"].format(removed=len(chosen), n=len(self.sessions)))
 
     def clear(self):
@@ -478,6 +452,7 @@ class App(tk.Tk):
         self.ticked.clear()
         self.sessions.clear()
         self.meta.clear()
+        self.home.refresh()
         self.status.set(TEXT["status_empty"])
 
     def options(self):
@@ -530,6 +505,16 @@ class App(tk.Tk):
         return built
 
     def replay(self):
+        """Use the selected sessions, or the sample only when the library is empty."""
+        ids = self.ticked_ids() or self.all_sessions()
+        def build():
+            return Studio(self, [self.sessions[i] for i in ids] if ids else [sample_session()])
+        window = self.guarded(TEXT["status_building_replay"], build)
+        if window is not None:
+            self.status.set(TEXT["status_loaded"].format(n=len(ids)) if ids else "Showing sample shots.")
+        return window
+
+    def classic_replay(self):
         built = self.replay_shots()
         if built is not None:
             ReplayWindow(self, built[0], self.model, built[1])
@@ -539,6 +524,18 @@ class App(tk.Tk):
         built = self.replay_shots()
         if built is not None:
             InteractiveReplayWindow(self, built[0], self.model, built[1])
+
+    def session_viewer(self):
+        """The data files with the report's graphs; clicking a shot focuses every graph on it."""
+        iids = self.ticked_ids() or self.all_sessions()
+        if not iids:
+            messagebox.showinfo(TEXT["no_sessions_title"], TEXT["no_sessions_message"])
+            return None
+        win = self.guarded(TEXT["status_opening_session_viewer"],
+                           lambda: SessionViewer(self, [self.sessions[i] for i in iids]))
+        if win is not None:
+            self.status.set(TEXT["status_loaded"].format(n=len(iids)))
+        return win
 
     def live_r10(self):
         """Records shots live from a Garmin R10 (through the GSP R10 Connect adapter) into a golfer's profile."""

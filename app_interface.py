@@ -7,10 +7,10 @@ Keep the quote marks and commas; text in {braces} is filled in by the app, so le
 # ----------------------------------------------------------------------------- main window
 WINDOW = dict(
     title="Driving Range Analyzer",
-    width=920,
-    height=740,
-    min_width=760,
-    min_height=600,
+    width=1290,
+    height=810,
+    min_width=1000,
+    min_height=650,
     resizable=True,
 )
 
@@ -54,11 +54,12 @@ TOOLBAR_BUTTONS = [
     ("remove_selected", "Remove selected"),
     ("clear", "Clear all"),
 ]
-# Action-row actions: replay, replay_interactive, live_r10, view, generate
+# Action-row actions: replay, replay_interactive, live_r10, session_viewer, view, generate
 ACTION_BUTTONS = [
     ("replay", "Shot replay..."),
     ("replay_interactive", "Interactive replay..."),
     ("live_r10", "Live R10..."),
+    ("session_viewer", "Session viewer..."),
     ("view", "View graphs"),
     ("generate", "Generate PDF report..."),
 ]
@@ -89,6 +90,18 @@ ANALYSES = dict(
 # ----------------------------------------------------------------------------- graph viewer window
 VIEWER = dict(width=1200, height=780, list_width_chars=40)
 
+# ----------------------------------------------------------------------------- session viewer window
+SESSION_VIEWER = dict(
+    width=1560,
+    height=980,
+    list_width=560,               # starting width in pixels of the shot list (drag the divider to change it)
+    list_height=420,              # starting heights of the shot list and of the statistics below it
+    stats_height=330,
+    click_px=12,                  # how close to a shot on a graph a click must be, in pixels
+    tabs=dict(carry_total="Carry vs total", dispersion="Dispersion", distance="Distance & gaps",
+              strike="Strike quality", trends="Trends & tempo", correlation="What drives distance"),
+)
+
 # ----------------------------------------------------------------------------- shot replay window
 REPLAY = dict(
     width=1280,
@@ -118,6 +131,18 @@ OPENSHOTGOLF = dict(
     reply_timeout=5,                                # seconds to wait for the game to answer
     reset_wait_limit=30,                            # longest the replay waits for the game to reset its ball
     gap_after_stop=2.5,                             # wait after a ball stops until the game's reset delay is known
+)
+
+# ----------------------------------------------------------------------------- video of the 3-D range
+VIDEO = dict(
+    width=1920,
+    height=1080,
+    fps=30,
+    mb_per_shot=40,               # room needed per shot (most take 33 to 36), checked before starting
+    mb_spare=200,                 # room that must be left over
+    window_width=480,             # the small OpenShotGolf window shown while a video is made
+    window_height=270,
+    stall_timeout=60,             # seconds without a new picture before the export gives up
 )
 
 # ----------------------------------------------------------------------------- live Garmin R10 capture
@@ -156,11 +181,13 @@ R10_LIVE = dict(
 TEXT = dict(
     menu_file="File",
     menu_options="Options",
+    menu_assistant="Golf assistant",
     menu_help="Help",
     menu_add_files="Add files...",
     menu_add_folder="Add folder...",
     menu_open_profile="Open golfer profile...",
     menu_replay="Shot replay...",
+    menu_classic_replay="Classic shot replay...",
     menu_replay_interactive="Interactive replay...",
     menu_live_r10="Live R10 capture...",
     menu_exit="Exit",
@@ -180,9 +207,10 @@ TEXT = dict(
         "2. Use Golfer profile to recall a golfer's past entries; their handedness is remembered.\n"
         "3. Select the sessions you want to work with (leave all unselected to use every session).\n"
         "4. Pick the analyses to include, then click View graphs to browse them on screen, or Generate PDF "
-        "report to save a report to share.\n"
-        "5. Click Shot replay to watch each shot fly on the driving range with its club face and ball path; "
-        "filter by golfer, session and club, and compare golfers side by side. Interactive replay adds hover details: "
+        "report to save a report to share. Session viewer lists every shot with its carry and total next to the "
+        "graphs: click a shot to see it and its statistics on all of them.\n"
+        "5. Open replay to view shots in 3D, filter by club and export a lossless MP4. "
+        "File > Classic shot replay compares golfers side by side. Interactive replay adds hover details: "
         "point at a shot to see its number and the statistics you tick, and send shots to the OpenShotGolf 3-D "
         "range.\n\n"
         "Averages use solid strikes only. The reference values used for advice are approximate amateur "
@@ -209,10 +237,8 @@ TEXT = dict(
     recorded_here="{file}: already recorded in {golfer}'s profile ({start}); it was listed but not saved again.",
     recorded_elsewhere="{file}: this data is already recorded for {golfer} ({start}); it was not added.",
     skip_duplicate="same session is already loaded",
-    hint=("Add data from the File menu: you will be asked which golfer it belongs to, so each golfer's entries and "
-          "handedness are remembered. Each golfer profile is shown in bold; click its arrow to see its data files. "
-          "Click a box to select a whole profile or a single file (or press Space on a row); leave all unselected "
-          "to use everything. Select two or more golfer profiles to compare golfers."),
+    hint=("Tick sessions to include them, or leave all unticked to use the whole library. "
+          "Expand a profile to choose individual files."),
     right_label="Right-handed",
     left_label="Left-handed",
     analyses_frame="Analyses to include",
@@ -220,9 +246,23 @@ TEXT = dict(
     compare_heading="Comparing Sessions",
     select_all="Select all",
     select_none="Unselect all",
-    each_checkbox="Include the single-session analyses for each session",
+    each_checkbox="Include analyses for each session",
     viewer_title="Analysis graphs",
     viewer_list_label="Choose a graph",
+    session_viewer_title="Session viewer",
+    session_viewer_stats="Statistics",
+    session_viewer_data="Data files and shots",
+    session_viewer_file_column="Data file / shot",
+    session_viewer_selected="Selected shot",
+    session_viewer_none="None yet",
+    session_viewer_hint=("Click a shot on a graph or in the list to focus every graph on it. Click an empty part of a "
+                         "graph, or press Esc, to show all shots again."),
+    session_viewer_file="Data file: {file}",
+    session_viewer_statistic="Statistic",
+    session_viewer_this_shot="This shot",
+    session_viewer_average="Own club average*",
+    session_viewer_average_note="* this golfer's solid strikes with this club, among the shots shown",
+    session_viewer_unavailable="The selected shots do not have the readings this graph needs.",
     replay_title="Shot replay",
     replay_golfers="Golfer profiles",
     replay_sessions="Sessions",
@@ -247,9 +287,11 @@ TEXT = dict(
     replay_face_title="Club face and path at impact",
     replay_path_title="Ball path (from above)",
     status_building_replay="Preparing shot replay...",
+    status_opening_session_viewer="Opening the session viewer...",
     interactive_title="Interactive shot replay",
     replay_hover_stats="Hover stats",
-    replay_measured_spot="Measured landing spot",
+    replay_measured_spot="Recorded finishing spot (total distance)",
+    replay_landing_spot="Recorded landing spot (carry; no total recorded)",
     osg_title="OpenShotGolf",
     osg_label="OpenShotGolf 3-D range:",
     osg_send_one="View this shot",
@@ -284,6 +326,41 @@ TEXT = dict(
     osg_sync_ready="OpenShotGolf is ready: starting the shot in both windows.",
     osg_sync_gave_up="OpenShotGolf did not reset its ball in time; the replay carries on without waiting.",
     osg_link_rejected="OpenShotGolf did not accept the last command: {why}",
+    video_button="Export video...",
+    video_selection="Save 3-D range (MP4) | {summary}",
+    video_saving="Saving 3-D range (MP4) | {summary}",
+    studio_video_current="This shot #{number} | {summary}",
+    studio_video_list="Shot list | {summary}",
+    video_save_title="Save the 3-D video",
+    video_default_name="{golfer} {club} {date} - {n} shots.mp4",   # golfer and club are left out when mixed
+    video_counter="Shot {i} of {n}",       # in the picture
+    video_who="{golfer}  |  {club}",       # in the picture, under the counter
+    video_garmin="Garmin distances\nCarry {carry}  |  Total {total}",   # in the picture once the ball has stopped
+    video_yards="{yards:.0f} yd",
+    video_not_measured="not measured",     # in place of a distance Garmin did not measure
+    video_none="Tick at least one shot to export.",
+    video_starting="Starting OpenShotGolf to make the video...",
+    video_progress="Shot {i} of {n}",
+    video_finishing="Finishing the video...",
+    video_cancelling="Cancelling...",
+    video_cancelled="Export cancelled. No video was saved.",
+    video_saved="Video saved: {path}",
+    video_ready_title="Video ready",
+    video_ready_message="Saved as {file}.\n\nOpen the video now?",
+    video_other_name="{wanted} was in use, so the video was saved as {file}.\n\nOpen the video now?",
+    video_error_title="Video not saved",
+    video_no_player="The video is saved, but Windows could not open it: {path}",
+    video_no_encoder=("Exporting a video needs the imageio-ffmpeg package. Install it with:\n\n"
+                      "py -m pip install imageio-ffmpeg"),
+    video_no_room=("There is not enough room in {folder} for this video. {n} shot(s) need about {need:,.0f} MB and "
+                   "{free:,.0f} MB is free. Choose another drive or tick fewer shots."),
+    video_in_use="{file} is open in another program or is read-only. Close it, or save under another name.",
+    video_cannot_write=("The video could not be written to {folder}. Check that the disk is connected, has room and "
+                        "lets you save files there."),
+    video_game_closed="The OpenShotGolf window making the video was closed, so no video was saved.",
+    video_stuck="OpenShotGolf stopped responding, so no video was saved. Try the export again.",
+    video_shot_failed="OpenShotGolf could not play shot {i} of {n}, so no video was saved.",
+    video_failed="The video could not be made. Try the export again.",
     default_pdf_name="DrivingRange_Report.pdf",
     dialog_add_files="Select session CSV files",
     dialog_add_folder="Select a folder of session CSV files",
@@ -294,7 +371,7 @@ TEXT = dict(
     error_title="Could not complete the request",
     report_ready_title="Report ready",
     report_ready_message="Open the PDF now?",
-    status_empty="Add session CSV files or a folder to begin.",
+    status_empty="Open a golfer profile, add CSV files or try a sample replay.",
     status_loaded="{n} session(s) loaded.",
     status_removed="{removed} session(s) removed; {n} loaded.",
     status_nothing_selected="Select one or more sessions in the list to remove.",

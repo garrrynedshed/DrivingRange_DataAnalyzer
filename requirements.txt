@@ -3,3 +3,6 @@ numpy
 pandas
 plotly
 dash
+imageio-ffmpeg
+anthropic>=2.20.0
+Pillow>=10.1

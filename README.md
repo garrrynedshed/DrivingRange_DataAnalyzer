@@ -21,9 +21,14 @@ QUICK START
    shot_replay.py
    shot_replay_interactive.py
    shot_stats.py
+   session_viewer.py
    openshotgolf_link.py
    openshotgolf_bridge.gd
+   replay_video.py
+   openshotgolf_video.gd
+   openshotgolf_video.tscn
    r10_live.py
+   range_studio/ (the complete package, including trees.png and valley.png)
 
 2. Keep the OpenShotGolf-main/Physics folder available for shot replay. Its aerodynamic lookup tables are read
    by golf_physics.py.
@@ -33,6 +38,14 @@ QUICK START
 
 4. Start the windowed app:
    python driving_range_app.py
+   Or double-click Driving Range Analyzer.cmd on Windows.
+   Select Open replay to view the selected sessions in Range Studio. With an empty library,
+   Try sample replay opens 12 synthetic shots. See range_studio/README.md for the demo.
+   Use Export video in Range Studio for lossless 1080p MP4 without launching a game.
+   **This shot** saves the current shot. **Shot list** saves the filtered shots in order.
+   Check the shot count, golfer, club and session above **Save MP4** before starting.
+   Email export attaches a preview copy and keeps the lossless video. Save a local draft or [set up Gmail delivery](range_studio/README.md#set-up-automatic-gmail-delivery-on-this-pc).
+   File > Classic shot replay and Interactive replay retain the older workflows.
 
 5. To create a PDF without the app, run the engine directly:
    python graph_drivingRangeCorrelation.py session.csv -o report.pdf
@@ -51,8 +64,10 @@ driving_range_app.py
     graph_drivingRangeCorrelation.py
                                  CSV loading, figures and PDF generation
     golf_physics.py              BallModel for shot simulation
+    range_studio/                main session library, 3D shot playback and lossless RGB video
     shot_replay.py               ReplayWindow and shot preparation
     shot_replay_interactive.py   InteractiveReplayWindow (hover details, OpenShotGolf link)
+    session_viewer.py            SessionViewer (data files and clickable report graphs)
     figma_sync.py                Design menu: link a Figma file and pull design settings from it
 
 app_interface.py
@@ -79,7 +94,11 @@ graph_drivingRangeCorrelation.py
   Important functions:
     read_session(path)          normalize a source CSV's columns, units and dates
     load_session(path)          read a source CSV and add derived analysis columns
-    finish_session(raw, source) rebuild derived columns for a row set loaded from a golfer profile
+    finish_session(raw, source) rebuild derived columns for a row set loaded from a golfer profile. `distance` is the
+                                 recorded total (the carry when the file has no total) and `side` the left/right at
+                                 the finish; the charts use these, the tables list carry and total as recorded.
+                                 Sessions and golfers are compared by recorded totals only, and pages about shots
+                                 without one say so at the bottom
     session_fingerprint(df)     identify the same session regardless of file name
     to_store_frame/from_store_frame
                                  convert between analysis rows and golfer profile CSV rows
@@ -114,7 +133,9 @@ a shot note: OpenShotGolf's downrange/height/right axes become x/y/z in the Pyth
 
 shot_replay.py
   Interactive replay window. Uses Pandas frames from graph_drivingRangeCorrelation.py and BallModel from
-  golf_physics.py. prepare_shots() combines the selected sessions. ReplayWindow provides:
+  golf_physics.py. prepare_shots() combines the selected sessions. fly() simulates a shot and stretches its path so
+  that the ball lands at the recorded carry and stops at the recorded total (a shot without a recorded total keeps
+  its simulated path, and the readout says so). ReplayWindow provides:
     - golfer, session and club checkbox filters
     - expandable club rows containing individual shots
     - one-shot playback or optional autoplay
@@ -125,9 +146,10 @@ shot_replay.py
 
 shot_replay_interactive.py
   InteractiveReplayWindow, opened by the "Interactive replay..." button. It is ReplayWindow plus:
-    - hover details: point at a flight path, the overhead path or a measured landing spot (x) to see the shot
+    - hover details: point at a flight path, the overhead path or a recorded finishing spot (x) to see the shot
       number in its session, golfer, club, session, the point's position and the stats ticked in "Hover stats"
     - "View this shot" / "View all selected": plays the shots in the OpenShotGolf 3-D range (openshotgolf_link.py)
+    - "Export video...": saves the ticked shots on the 3-D range as a video (replay_video.py)
   The stats that can be shown are listed in shot_stats.py.
 
 openshotgolf_link.py + openshotgolf_bridge.gd
@@ -156,11 +178,47 @@ openshotgolf_link.py + openshotgolf_bridge.gd
   Needs the full OpenShotGolf project in OpenShotGolf-main (this repository only tracks its Physics folder).
   Settings (port, window split, timeouts, scene) are in OPENSHOTGOLF in app_interface.py.
 
+replay_video.py + openshotgolf_video.gd / .tscn
+  Check the summary beside Export video before saving. It follows the ticked shots, even
+  when you are viewing just one shot. Changing the ticks during export affects the next video.
+  "Export video..." in the Interactive replay window: plays the ticked shots on the OpenShotGolf range, one at a
+  time in replay order whatever the play mode, and saves them as a silent 1920x1080, 30 fps MP4. "Shot 3 of 12",
+  the golfer and the club are part of the picture. The game's tiles show its simulated distances. Once the ball has
+  stopped, "Garmin distances" under the club shows the carry and total Garmin measured, in whole yards, or "not
+  measured" where a value is missing. Live R10 sessions (saved as Live_R10-...) always show "not measured", because
+  some of their distances are the app's own estimates and the saved data does not say which. A live file that is
+  renamed before it is imported counts as a Garmin export, so its estimates are shown as Garmin's.
+  VideoExport (no Tk in it) copies the recorder into the game (addons/drivingrange_video), starts a second, small
+  OpenShotGolf window with its own port and log, and passes every picture it draws to ffmpeg (imageio-ffmpeg
+  package). An OpenShotGolf that is already open is left alone. Leave the small window open until the video is
+  done; minimising it is fine. Each shot takes about 33 to 36 MB and, on
+  this PC, 12 seconds (20 to 40 with OpenShotGolf open beside the replay or other heavy programs running).
+  The video is written as a .part file beside the chosen name and renamed when complete, so Cancel, an error or
+  closing the app leaves no broken video and keeps an older one of the same name. Ending the app from Task Manager
+  can leave the .part file behind; delete it.
+  Settings are in VIDEO in app_interface.py. Tests: py -m unittest -v test_replay_video (see the top of the file
+  for the one that runs the real game).
+
+session_viewer.py
+  SessionViewer, opened by the "Session viewer..." button for the selected (or all) sessions. It is ReplayWindow with the
+  same golfer, session and club lists, but shows the data and the report's graphs instead of the flight:
+    - every shot of each data file, with carry, total and roll side by side and all other readings to the right
+    - the report's dispersion, distance, strike, trends and correlation pages plus a carry vs total graph, one per tab
+    - click a shot on a graph or in the list: every graph that plots single shots marks it and fades the others, the
+      distance page draws it over the club averages, and its statistics are shown beside the golfer's own average with
+      that club. Click an empty spot or press Esc to show all shots again.
+  The pages are drawn by graph_drivingRangeCorrelation.py; per_shot() there notes which shots a chart mark stands for.
+  Captions and sizes are in TEXT and SESSION_VIEWER in app_interface.py. Tests: py -m unittest -v test_session_viewer
+
 shot_replay_plotly.py
   Browser prototype of the replay (Plotly + Dash, not used by the app): py shot_replay_plotly.py
 
+test_total_distance.py
+  Checks that replays and report charts show shots by total distance: py -m unittest -v test_total_distance
+
 requirements.txt
-  Third-party dependencies: matplotlib, numpy and pandas (plus plotly and dash for the browser prototype). tkinter is part of a standard Windows Python install.
+  Third-party dependencies: matplotlib, numpy and pandas, imageio-ffmpeg for exporting videos (plus plotly and
+  dash for the browser prototype). tkinter is part of a standard Windows Python install.
 
 
 STORED PROFILE LAYOUT
@@ -201,13 +259,20 @@ View graphs or create PDF
   -> graph_drivingRangeCorrelation.report_figures builds Matplotlib figures
   -> driving_range_app.py displays them in the graph viewer, or generate_report writes them to a PDF
 
+Session viewer
+  -> driving_range_app.py gathers selected session DataFrames
+  -> session_viewer.SessionViewer lists them and draws the report's pages for the ticked golfers, sessions and clubs
+  -> a click finds the nearest plotted shot and focuses the list, the statistics and every graph on it
+
 Shot replay
   -> driving_range_app.py gathers selected session DataFrames
   -> shot_replay.prepare_shots combines them for filtering
   -> shot_replay.ReplayWindow filters golfers, sessions, clubs and individual shots
-  -> golf_physics.BallModel.simulate recreates each trajectory from measured launch data
+  -> golf_physics.BallModel.simulate recreates each trajectory from measured launch data, and shot_replay.fly fits it to
+     the recorded carry and total (OpenShotGolf itself still plays its own, simulated distance)
   -> Matplotlib embedded in Tkinter draws the driving range, club face and overhead ball path
   -> Interactive replay adds hover details, and can send shots to OpenShotGolf through openshotgolf_link.py
+  -> Export video... plays the ticked shots in a second OpenShotGolf and saves them as an MP4 (replay_video.py)
 
 Live Garmin R10 capture (Live R10... button)
   -> GSP R10 Connect (github.com/mholow/gsp-r10-adapter) reads the R10 over Bluetooth, or through the Garmin
@@ -293,6 +358,9 @@ Change profiles, storage format or duplicate detection:
 
 Change the flight physics or OpenShotGolf table interpretation:
   edit golf_physics.py
+
+Change the session viewer:
+  edit session_viewer.py (the graphs themselves: graph_drivingRangeCorrelation.py)
 
 Change replay controls, filters or drawings:
   edit shot_replay.py (hover details and OpenShotGolf buttons: shot_replay_interactive.py)

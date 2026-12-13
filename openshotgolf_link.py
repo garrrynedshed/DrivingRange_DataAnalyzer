@@ -32,6 +32,7 @@ BRIDGE_SOURCE = ROOT / "openshotgolf_bridge.gd"
 BRIDGE_RES = "res://addons/drivingrange_bridge/drivingrange_bridge.gd"
 BRIDGE_AUTOLOAD = f'DrivingRangeBridge="*{BRIDGE_RES}"'
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+IMPORTING = threading.Lock()  # held while Godot imports the game's assets
 
 
 class LinkError(Exception):
@@ -142,14 +143,42 @@ def game_listening(port=CFG["bridge_port"]):
         return False
 
 
+def import_assets(godot, say, project=PROJECT, stopped=lambda: False):
+    """First start only: lets Godot import the game's assets. False when `stopped` ended it early; an unfinished
+    import is removed, so that the next start does it again."""
+    imported = project / ".godot" / "imported"
+    if not IMPORTING.locked() and imported.is_dir():
+        return True
+    say(ui.TEXT["osg_first_build"])
+    while not IMPORTING.acquire(timeout=0.25):  # the game and a video export can both be starting
+        if stopped():
+            return False
+    try:
+        if imported.is_dir():
+            return True
+        job = subprocess.Popen([str(godot), "--headless", "--path", str(project), "--import"], creationflags=NO_WINDOW,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + CFG["build_timeout"]
+        while job.poll() is None:
+            late = time.monotonic() > deadline
+            if late or stopped():
+                job.kill()
+                job.wait()
+                shutil.rmtree(imported, ignore_errors=True)
+                if late:
+                    raise subprocess.TimeoutExpired(job.args, CFG["build_timeout"])
+                return False
+            time.sleep(0.25)
+        return True
+    finally:
+        IMPORTING.release()
+
+
 def launch(godot, say, project=PROJECT):
     """Starts OpenShotGolf straight on its driving range (importing its assets the first time)."""
     install_bridge(project)
     tidy_layout()
-    if not (project / ".godot" / "imported").is_dir():
-        say(ui.TEXT["osg_first_build"])
-        subprocess.run([str(godot), "--headless", "--path", str(project), "--import"], timeout=CFG["build_timeout"],
-                       creationflags=NO_WINDOW, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    import_assets(godot, say, project)
     say(ui.TEXT["osg_starting"])
     return subprocess.Popen([str(godot), "--path", str(project), CFG["range_scene"], "--",
                              f"--bridge-port={CFG['bridge_port']}"], creationflags=NO_WINDOW)

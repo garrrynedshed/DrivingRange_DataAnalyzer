@@ -1,19 +1,25 @@
 """Interactive shot replay window: the shot replay (shot_replay.py) plus hover details and a link to OpenShotGolf.
 
-Hovering over a flight path, the ball path from above or a measured landing spot (x) shows that shot's number in its
+Hovering over a flight path, the ball path from above or a recorded finishing spot (x) shows that shot's number in its
 session, the golfer, club and session, where the ball is at that point, and the statistics ticked in "Hover stats".
 OpenShotGolf opens beside this window. With "Sync with replay" on (One shot at a time mode), each shot starts in the
 OpenShotGolf 3-D range at the moment its ball leaves the club here, at the same speed; Pause pauses both.
+"Export video..." saves the ticked shots on the 3-D range as a video (replay_video.py).
 """
+import os
 import queue
+import re
 import time
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
 
 import app_interface as ui
 import openshotgolf_link as osg
+import replay_video
+from export_selection import shot_summary
 from shot_replay import YD, CheckTree, ReplayWindow
 from shot_stats import DEFAULT_STATS, STAT, STATS, format_stat, in_order
 
@@ -23,17 +29,21 @@ HOVER_EVERY_S = 0.03  # at most this often, so moving the mouse never slows the 
 
 
 class InteractiveReplayWindow(ReplayWindow):
-    def __init__(self, parent, shots, model, skipped=0):
+    video_folder = Path.home() / "Videos"  # where the save dialog starts; follows the last folder used
+
+    def __init__(self, parent, shots, model, skipped=0, *, standalone=False):
+        self.standalone = standalone
         self.tips, self.hover_key, self.hover_at, self.sender, self.docked = {}, None, 0.0, None, False
         self.link, self.sync, self.shot_serial, self.launched, self.sent_speed = None, None, 0, None, None
         self.reset_delay = None  # OpenShotGolf's wait after a ball stops before it resets (read from the game)
+        self.export = None  # the video being made
         self.hold, self.hold_since, self.ping_out = None, 0.0, False  # shot waiting for the game's ball reset
         self.session_sizes = shots.groupby(["player", "session"]).size().to_dict()
         super().__init__(parent, shots, model, skipped)
         self.title(TEXT["interactive_title"])
         self.canvas.mpl_connect("motion_notify_event", self.on_motion)
         self.canvas.mpl_connect("figure_leave_event", lambda _e: self.hide_tip())
-        if ui.OPENSHOTGOLF["open_with_replay"]:
+        if not standalone and ui.OPENSHOTGOLF["open_with_replay"]:
             self.after(200, self.open_alongside)
 
     def open_alongside(self):
@@ -61,12 +71,32 @@ class InteractiveReplayWindow(ReplayWindow):
         self.osg_stop = ttk.Button(row, text=TEXT["osg_stop"], command=self.stop_osg, state="disabled")
         self.osg_stop.pack(side="left", padx=(6, 0))
         ttk.Button(row, text=TEXT["osg_locate"], command=self.choose_godot).pack(side="left", padx=(6, 0))
-        self.sync = tk.BooleanVar(value=ui.OPENSHOTGOLF["sync_with_replay"])
+        self.sync = tk.BooleanVar(value=not self.standalone and ui.OPENSHOTGOLF["sync_with_replay"])
         ttk.Checkbutton(row, text=TEXT["osg_sync"], variable=self.sync, command=self.on_sync_toggled).pack(
             side="left", padx=(12, 0))
         self.speed.trace_add("write", lambda *_: self.mirror_speed())
         self.osg_status = tk.StringVar(value=TEXT["osg_hint"])
         ttk.Label(row, textvariable=self.osg_status, foreground=ui.STYLE["hint_color"]).pack(side="left", padx=(12, 0))
+
+        row = ttk.Frame(self)
+        row.pack(fill="x", padx=8, pady=(0, 4), before=self.count_label)
+        row.columnconfigure(1, weight=1)
+        self.video_button = ttk.Button(row, text=TEXT["video_button"], command=self.export_video)
+        self.video_button.grid(row=0, column=0)
+        self.video_summary = ttk.Label(row, width=1, foreground=ui.STYLE["heading_color"])
+        self.video_summary.grid(row=0, column=1, sticky="ew", padx=(12, 0))
+
+        # Keep the selected shots visible when progress or a long output path is shown.
+        self.video_running = ttk.Frame(row)
+        self.video_running.columnconfigure(2, weight=1)
+        self.video_bar = ttk.Progressbar(self.video_running, length=220, maximum=1.0)
+        self.video_cancel = ttk.Button(self.video_running, text=TEXT["cancel_button"], command=self.cancel_video)
+        self.video_status = tk.StringVar()
+        self.video_note = ttk.Label(self.video_running, textvariable=self.video_status, width=1,
+                                    foreground=ui.STYLE["hint_color"])
+        self.video_note.grid(row=0, column=2, sticky="ew")
+        for line in (self.video_summary, self.video_note):
+            line.bind("<Configure>", lambda e: e.widget.config(wraplength=max(1, e.width - 6)))
 
     def draw_scene(self):
         super().draw_scene()
@@ -148,7 +178,7 @@ class InteractiveReplayWindow(ReplayWindow):
         r = self.rows[sid]
         point = {"side": f"Distance {x:.0f} yd  ·  Height {y:.0f} yd",
                  "top": f"Left/right {x:+.0f} yd  ·  Downrange {y:.0f} yd",
-                 "meas": TEXT["replay_measured_spot"]}[key]
+                 "meas": TEXT["replay_landing_spot" if np.isnan(r.total) else "replay_measured_spot"]}[key]
         lines = [f"Shot #{r.shot_no} of {self.session_sizes[(r.player, r.session)]}  |  {r.player}  |  {r.club}",
                  f"{r.session}  {r.date:%H:%M}", point]
         stats = in_order(self.tree_stats.checked())
@@ -235,6 +265,108 @@ class InteractiveReplayWindow(ReplayWindow):
             self.set_sending(False)
             if osg.game_listening():
                 self.link_send({"Command": "Ping"})  # learn the range's ball reset delay
+
+    # ------------------------------------------------------------------ video
+    def apply_filters(self):
+        super().apply_filters()
+        if self.export is None:
+            self.show_video_selection(self.shots.loc[self.active])
+
+    def show_video_selection(self, shots):
+        summary = shot_summary(list(shots.itertuples(index=False)))
+        if not shots.empty:
+            key = "video_saving" if self.export is not None else "video_selection"
+            summary = TEXT[key].format(summary=summary)
+        self.video_summary.config(text=summary)
+
+    def video_name(self, shots):
+        """A file name for these shots: the golfer and club when they all share one, the date and how many."""
+        golfer, club = (shots[c].iloc[0] if shots[c].nunique() == 1 else "" for c in ("player", "club"))
+        name = TEXT["video_default_name"].format(golfer=golfer, club=club, date=f"{shots.date.iloc[-1]:%Y-%m-%d}",
+                                                 n=len(shots))
+        return " ".join(re.sub(r'[<>:"/\\|?*]', " ", name).split())
+
+    def export_video(self):
+        """Saves the ticked shots, one at a time in replay order, as a video of the 3-D range."""
+        if self.export is not None:
+            return
+        shots = self.shots.loc[self.active]  # taken now, so changing the ticks later does not change the video
+        if shots.empty:
+            messagebox.showinfo(TEXT["nothing_title"], TEXT["video_none"], parent=self)
+            return
+        try:
+            replay_video.check_ready()
+        except osg.LinkError as e:
+            messagebox.showwarning(TEXT["video_error_title"], str(e), parent=self)
+            return
+        path = filedialog.asksaveasfilename(parent=self, title=TEXT["video_save_title"], defaultextension=".mp4",
+                                            filetypes=[("MP4 video", "*.mp4")], initialfile=self.video_name(shots),
+                                            initialdir=self.video_folder)
+        if not path:
+            return
+        InteractiveReplayWindow.video_folder = Path(path).parent
+        self.export = replay_video.VideoExport(shots, path)
+        self.show_video_selection(shots)
+        self.export.start()
+        self.video_button.config(state="disabled")
+        self.video_cancel.config(state="normal")
+        self.video_bar["value"] = 0
+        self.video_status.set(TEXT["video_starting"])
+        self.video_running.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self.video_bar.grid(row=0, column=0)
+        self.video_cancel.grid(row=0, column=1, padx=(6, 12))
+        self.poll_video()
+
+    def cancel_video(self):
+        if self.export is not None:
+            self.export.cancel()
+            self.video_cancel.config(state="disabled")
+            self.video_status.set(TEXT["video_cancelling"])
+
+    def poll_video(self):
+        if self.export is None or not self.winfo_exists():
+            return
+        try:
+            while True:
+                kind, value = self.export.messages.get_nowait()
+                if kind in ("done", "cancelled", "error"):
+                    return self.video_ended(kind, value)
+                if kind == "shot":
+                    i, n, self.video_bar["value"] = value
+                    value = TEXT["video_progress"].format(i=i, n=n)
+                if self.video_cancel.instate(["!disabled"]):
+                    self.video_status.set(value)
+        except queue.Empty:
+            pass
+        self.after(200, self.poll_video)
+
+    def video_ended(self, kind, value):
+        wanted, self.export = self.export.out, None
+        self.video_bar.grid_remove()
+        self.video_cancel.grid_remove()
+        self.video_button.config(state="normal")
+        self.show_video_selection(self.shots.loc[self.active])
+        if kind == "cancelled":
+            self.video_status.set(TEXT["video_cancelled"])
+        elif kind == "error":
+            self.video_status.set("")
+            self.video_running.grid_remove()
+            messagebox.showwarning(TEXT["video_error_title"], value, parent=self)
+        else:
+            self.video_status.set(TEXT["video_saved"].format(path=value))
+            text = TEXT["video_ready_message" if value == wanted else "video_other_name"]
+            if messagebox.askyesno(TEXT["video_ready_title"], text.format(file=value.name, wanted=wanted.name),
+                                   parent=self):
+                try:
+                    os.startfile(value)
+                except OSError:
+                    messagebox.showwarning(TEXT["video_ready_title"], TEXT["video_no_player"].format(path=value),
+                                           parent=self)
+
+    def destroy(self):
+        if self.export is not None:
+            self.export.cancel()  # this window or the whole app is closing
+        super().destroy()
 
     # ------------------------------------------------------------------ sync with OpenShotGolf
     def synced(self):
