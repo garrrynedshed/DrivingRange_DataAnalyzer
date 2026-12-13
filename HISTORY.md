@@ -28,7 +28,7 @@ No additional commits or dated decisions appear for December 7–10 in the recor
 ## December 11 · Measured distance and shot inspection
 
 - **R1 and R3** received acceptance for video export and the display of Garmin carry and total distance when the ball stops.
-- **R2** added a confirmation step, an existing-video lookup, a 2× replay-window recording prototype and a [user guide](prototypes/R2-assistant/USER_GUIDE.md). Live planning remained unverified.
+- **R2** added a confirmation step, an existing-video lookup, a 2× replay-window recording prototype and a [user guide](prototypes/R2-assistant/USER_GUIDE.md). The live provider refused all eight checks, leaving live planning unverified.
 - **R4** applied Garmin total distance to replay and PDF charts. See [distance tests](test_total_distance.py).
 - **R5** brought session files and clickable charts into [one viewer](session_viewer.py). Chart legends and selected-shot labels were repositioned to keep points visible.
 
