@@ -35,3 +35,8 @@ prototypes/R1-video-export/sample.mp4
 # R11 idea boards stay local
 board/
 prototypes/R2-assistant/saved_tasks.json
+
+# Golfers' own data and reports stay on this computer (this repository is public)
+golfer_data/
+/*.csv
+/DrivingRange_Report*.pdf

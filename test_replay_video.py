@@ -51,6 +51,8 @@ STAND_IN = textwrap.dedent("""
 
 def saved_shots():
     store = GolferStore(ROOT / "golfer_data", "golfers_log.csv")
+    if not store.names():
+        raise unittest.SkipTest("needs saved golfer data, which is not published")
     return prepare_shots([s for name in store.names() for s in store.load_sessions(name)])[0]
 
 

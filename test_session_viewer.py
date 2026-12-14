@@ -25,6 +25,9 @@ class Viewer(unittest.TestCase):
         cls.addClassCleanup(patch.stop)
         cls.app = App()
         cls.app.withdraw()
+        if not cls.app.store.names():
+            cls.app.destroy()
+            raise unittest.SkipTest("needs saved golfer data, which is not published")
         cls.errors = []
         cls.app.report_callback_exception = lambda *e: cls.errors.append(e[1])
         for g in cls.app.store.names():
