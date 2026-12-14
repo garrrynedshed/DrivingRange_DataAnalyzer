@@ -38,7 +38,8 @@ class InteractiveReplayWindow(ReplayWindow):
         self.reset_delay = None  # OpenShotGolf's wait after a ball stops before it resets (read from the game)
         self.export = None  # the video being made
         self.hold, self.hold_since, self.ping_out = None, 0.0, False  # shot waiting for the game's ball reset
-        self.session_sizes = shots.groupby(["player", "session"]).size().to_dict()
+        # The last shot number: with shots left out, the number of rows could be lower than a shot's own number.
+        self.session_sizes = shots.groupby(["player", "session"]).shot_no.max().to_dict()
         super().__init__(parent, shots, model, skipped)
         self.title(TEXT["interactive_title"])
         self.canvas.mpl_connect("motion_notify_event", self.on_motion)

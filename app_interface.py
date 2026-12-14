@@ -76,6 +76,7 @@ HINT = dict(visible=True, wraplength=880)
 STORAGE = dict(
     folder="golfer_data",        # created next to the app; holds the golfer log and each golfer's files
     log_file="golfers_log.csv",  # one row per golfer who has data in the app
+    removed_file="removed_shots.csv",  # the shots removed in the Session viewer; the golfers' own files keep them
 )
 GOLFER = dict(default="right")   # handedness preselected for a new golfer: "right" or "left"
 GOLFER_DIALOG = dict(combo_width=32, list_rows=9, list_width_chars=60)
@@ -257,6 +258,17 @@ TEXT = dict(
     session_viewer_none="None yet",
     session_viewer_hint=("Click a shot on a graph or in the list to focus every graph on it. Click an empty part of a "
                          "graph, or press Esc, to show all shots again."),
+    session_viewer_remove="Remove shot",
+    session_viewer_remove_many="Remove {n} shots",
+    session_viewer_restore="Bring back shot",
+    session_viewer_restore_many="Bring back {n} shots",
+    session_viewer_removed="Removed shots",
+    session_viewer_removed_note="{n} removed, listed at the end. Your data files keep them.",
+    session_viewer_remove_hint="Hold Ctrl or Shift to choose several shots.",
+    removed_unreadable=("The list of removed shots cannot be read, so shots you removed may be showing again. Close any "
+                        "other program that has it open, or put back an older copy. Deleting it brings every removed shot "
+                        "back for good.\n\n{file}"),
+    all_shots_removed="All of these shots have been removed. Bring them back in the Session viewer.",
     session_viewer_file="Data file: {file}",
     session_viewer_statistic="Statistic",
     session_viewer_this_shot="This shot",

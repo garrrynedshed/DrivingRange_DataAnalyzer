@@ -17,17 +17,17 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import app_interface as ui
 import figma_sync
+import removed_shots
 from golfer_profiles import DATA_FILE, ENTRIES_FILE, GolferStore
 from golf_physics import BallModel
 from graph_drivingRangeCorrelation import (COMPARE_SECTIONS, SINGLE_SECTIONS, close_figs, club_order,
-                                           collect_csvs, generate_report, load_session, report_figures,
+                                           collect_csvs, generate_report, label_sessions, load_session, report_figures,
                                            report_sections, session_fingerprint)
 from shot_replay import ReplayWindow, prepare_shots
 from shot_replay_interactive import InteractiveReplayWindow
 from session_viewer import SessionViewer
 from range_studio.home import Home
-from range_studio.studio import Studio
-from range_studio.flight import sample_session
+from range_studio.studio import Studio, fresh_sample
 from range_studio import theme
 from r10_live import LiveWindow
 
@@ -108,7 +108,7 @@ class GolferDialog(tk.Toplevel):
         self.rows = [] if entries is None else entries.sort_values("session_start", ascending=False).to_dict("records")
         self.entries.delete(0, "end")
         for r in self.rows:
-            self.entries.insert("end", f"{r['session_start'][:16]}    {r['shots']} shots    {r['clubs']}")
+            self.entries.insert("end", f"{r['session_start'][:16]}    {r['shots']} shots recorded    {r['clubs']}")
         self.entries.selection_set(0, "end")
         if stored:
             self.hand.set(stored)
@@ -158,7 +158,11 @@ class App(tk.Tk):
         self.status = tk.StringVar(value=TEXT["status_empty"])
         self.build_menu()
         self.ticked = set()
+        self.removed = removed_shots.load()
         self.home = Home(self)
+        self.bind("<FocusIn>", self.refresh_removed)
+        if removed_shots.problem:
+            self.after(300, lambda: removed_shots.warn(self))
 
     def apply_style(self):
         font = tkfont.nametofont("TkDefaultFont")
@@ -287,7 +291,8 @@ class App(tk.Tk):
     def import_paths(self, paths):
         """Reads the files, asks which golfer they belong to, stores them in that golfer's profile and lists them."""
         found, skipped, recorded = [], [], []
-        for f in collect_csvs(paths, ignore=(ENTRIES_FILE, DATA_FILE, ui.STORAGE["log_file"])):
+        for f in collect_csvs(paths, ignore=(ENTRIES_FILE, DATA_FILE, ui.STORAGE["log_file"],
+                                              ui.STORAGE["removed_file"])):
             try:
                 found.append((f, load_session(f)))
             except (ValueError, OSError) as e:
@@ -337,7 +342,7 @@ class App(tk.Tk):
         self.count += 1
         self.sessions[iid], self.meta[iid] = df, dict(golfer=golfer, hand=hand)
         values = dict(tick=ui.CHECKBOX["off"], name=df["source"].iloc[0], date=f"{df.date.min():%Y-%m-%d %H:%M}",
-                      shots=len(df), clubs=", ".join(club_order(df)))
+                      shots=len(removed_shots.left_in(df)), clubs=", ".join(club_order(df)))
         self.tree.insert(node, "end", iid=iid, values=[values.get(c, "") for c in self.tree["columns"]])
         self.refresh_node(node)
         self.show_entries()
@@ -360,9 +365,22 @@ class App(tk.Tk):
         hand = self.meta[kids[0]]["hand"]
         values = dict(tick=box, name=self.meta[kids[0]]["golfer"], date=TEXT["profile_sessions"].format(n=len(kids)),
                       hand=TEXT["left_label" if hand == "left" else "right_label"],
-                      shots=sum(len(self.sessions[k]) for k in kids),
+                      shots=sum(len(removed_shots.left_in(self.sessions[k])) for k in kids),
                       clubs=", ".join(sorted({c for k in kids for c in self.sessions[k].club.unique()})))
         self.tree.item(node, values=[values.get(c, "") for c in self.tree["columns"]])
+
+    def refresh_removed(self, _event=None):
+        """Updates the shot counts when shots were removed or brought back since this window was last used."""
+        removed = removed_shots.load()
+        if removed == self.removed:
+            return
+        self.removed = removed
+        for node in self.tree.get_children():
+            for iid in self.tree.get_children(node):
+                if "shots" in self.tree["columns"]:
+                    self.tree.set(iid, "shots", len(removed_shots.left_in(self.sessions[iid])))
+            self.refresh_node(node)
+        self.home.refresh()
 
     def show_entries(self):
         """Expands a golfer profile when it is the only one listed or the only one with selected files."""
@@ -455,13 +473,23 @@ class App(tk.Tk):
         self.home.refresh()
         self.status.set(TEXT["status_empty"])
 
-    def options(self):
-        """Collects the sessions and choices shared by the report and the viewer; None if unusable."""
+    def chosen_sessions(self):
+        """The ticked sessions (or all) without their removed shots; None, after saying why, if there are none."""
         iids = self.ticked_ids() or self.all_sessions()
         if not iids:
             messagebox.showinfo(TEXT["no_sessions_title"], TEXT["no_sessions_message"])
             return None
-        opts = dict(sessions=[self.sessions[i] for i in iids],
+        sessions = removed_shots.left_in_all(label_sessions([self.sessions[i] for i in iids]))
+        if not sessions:
+            messagebox.showinfo(TEXT["nothing_title"], TEXT["all_shots_removed"])
+        return sessions or None
+
+    def options(self):
+        """Collects the sessions and choices shared by the report and the viewer; None if unusable."""
+        sessions = self.chosen_sessions()
+        if sessions is None:
+            return None
+        opts = dict(sessions=sessions,
                     analyses=[k for k, v in self.checks.items() if v.get()], include_each=self.each.get())
         try:
             report_sections(len(opts["sessions"]), opts["analyses"], opts["include_each"])
@@ -485,15 +513,14 @@ class App(tk.Tk):
 
     def replay_shots(self):
         """The shots of the ticked sessions (or all sessions) ready to replay, as (shots, skipped); None if none."""
-        iids = self.ticked_ids() or self.all_sessions()
-        if not iids:
-            messagebox.showinfo(TEXT["no_sessions_title"], TEXT["no_sessions_message"])
+        sessions = self.chosen_sessions()
+        if sessions is None:
             return None
 
         def build():
             if self.model is None:
                 self.model = BallModel(Path(__file__).resolve().parent / ui.REPLAY["physics_folder"])
-            return prepare_shots([self.sessions[i] for i in iids])
+            return prepare_shots(sessions)
 
         built = self.guarded(TEXT["status_building_replay"], build)
         if built is None:
@@ -501,14 +528,14 @@ class App(tk.Tk):
         if built[0].empty:
             messagebox.showinfo(TEXT["nothing_title"], TEXT["replay_no_shots"])
             return None
-        self.status.set(TEXT["status_loaded"].format(n=len(iids)))
+        self.status.set(TEXT["status_loaded"].format(n=len(sessions)))
         return built
 
     def replay(self):
         """Use the selected sessions, or the sample only when the library is empty."""
         ids = self.ticked_ids() or self.all_sessions()
         def build():
-            return Studio(self, [self.sessions[i] for i in ids] if ids else [sample_session()])
+            return Studio(self, [self.sessions[i] for i in ids] if ids else [fresh_sample()])
         window = self.guarded(TEXT["status_building_replay"], build)
         if window is not None:
             self.status.set(TEXT["status_loaded"].format(n=len(ids)) if ids else "Showing sample shots.")

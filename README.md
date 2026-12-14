@@ -265,8 +265,20 @@ session_viewer.py
     - click a shot on a graph or in the list: every graph that plots single shots marks it and fades the others, the
       distance page draws it over the club averages, and its statistics are shown beside the golfer's own average with
       that club. Click an empty spot or press Esc to show all shots again.
+    - "Remove shot" (or Delete) leaves the chosen shot out of every graph, count, average, report, replay and video, and
+      it stays out when the app is reopened. The golfer profile dialog still lists the number of shots recorded. Hold Ctrl or Shift in the list to choose several. Removed shots are listed
+      at the end; choose them and press "Bring back shot" to undo. A classic or interactive replay that is already open
+      keeps its shots until it is opened again.
+  Range Studio's "Session analysis" opens it with all loaded sessions of the golfer on screen.
   The pages are drawn by graph_drivingRangeCorrelation.py; per_shot() there notes which shots a chart mark stands for.
   Captions and sizes are in TEXT and SESSION_VIEWER in app_interface.py. Tests: py -m unittest -v test_session_viewer
+
+removed_shots.py
+  The list of removed shots (golfer_data/removed_shots.csv: time, club, ball speed and carry, which identify a shot
+  whatever its number or file). left_in() returns a session without them and judges poor strikes again among the shots
+  left. The golfers' own files are never changed. A list that cannot be read is reported and left alone. The sample
+  session always starts complete.
+  Tests: py -m unittest -v test_removed_shots
 
 shot_replay_plotly.py
   Browser prototype of the replay (Plotly + Dash, not used by the app): py shot_replay_plotly.py
@@ -321,6 +333,7 @@ Session viewer
   -> driving_range_app.py gathers selected session DataFrames
   -> session_viewer.SessionViewer lists them and draws the report's pages for the ticked golfers, sessions and clubs
   -> a click finds the nearest plotted shot and focuses the list, the statistics and every graph on it
+  -> Remove shot writes to removed_shots.csv; the app and Range Studio leave those shots out through removed_shots.left_in
 
 Shot replay
   -> driving_range_app.py gathers selected session DataFrames

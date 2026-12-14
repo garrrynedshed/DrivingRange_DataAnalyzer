@@ -6,7 +6,7 @@ the report's own page functions, so they always match the PDF. Captions and size
 import tkinter as tk
 import tkinter.font as tkfont
 import warnings
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -18,6 +18,7 @@ from matplotlib.text import Text
 
 import app_interface as ui
 import graph_drivingRangeCorrelation as report
+import removed_shots
 from shot_replay import ReplayWindow
 from shot_stats import DEFAULT_STATS, STAT, STATS, format_stat, in_order
 
@@ -109,19 +110,24 @@ class SessionViewer(ReplayWindow):
     """Reuses the replay window's golfer, session and club lists; shows the data and the graphs instead of the flight."""
 
     def __init__(self, parent, sessions):
-        shots = pd.concat(report.label_sessions(sessions), ignore_index=True)
+        sessions = report.label_sessions(sessions)
+        shots = pd.concat([d.assign(file_no=n) for n, d in enumerate(sessions)], ignore_index=True)
         shots = shots.sort_values("date", kind="stable").reset_index(drop=True)  # every shot, also without launch data
         shots["roll"] = shots.total - shots.carry
-        self.selected, self.pages, self.stale = None, {}, set()
+        self.every = shots  # with the removed shots; self.shots is without them, under the same index
+        self.selected, self.was_chosen, self.pages, self.stale = None, set(), {}, set()
         self.club_colors = dict(zip(report.club_order(shots), report.PALETTE * 3))  # filtering never recolours a club
         super().__init__(parent, shots, None)
         self.title(TEXT["session_viewer_title"])
         self.geometry(f"{min(CFG['width'], self.winfo_screenwidth() - 40)}x"
                       f"{min(CFG['height'], self.winfo_screenheight() - 90)}")
         self.bind("<Escape>", lambda _e: self.select(None))
+        self.bind("<FocusIn>", self.refresh_removed)
 
     # ------------------------------------------------------------------ layout
     def build_filters(self):
+        self.every_session = self.all_sessions
+        self.leave_out_removed()
         super().build_filters()
         top = self.tree_golfers.master.master  # the row holding the filter panels
         self.tree_stats = self.make_panel(top, 3, TEXT["session_viewer_stats"], self.show_statistics)
@@ -143,7 +149,15 @@ class SessionViewer(ReplayWindow):
         box = ttk.LabelFrame(left, text=TEXT["session_viewer_data"], width=CFG["list_width"], height=CFG["list_height"])
         box.pack_propagate(False)  # otherwise the list's many columns push the graphs out of the window
         left.add(box, weight=3)
-        self.list = ttk.Treeview(box, columns=LIST_COLUMNS, show="tree headings", selectmode="browse")
+        bar = ttk.Frame(box)
+        bar.pack(side="bottom", fill="x", padx=6, pady=4)
+        self.remove_btn = ttk.Button(bar, command=lambda: self.change(True))
+        self.restore_btn = ttk.Button(bar, command=lambda: self.change(False))
+        self.removed_note = tk.StringVar()
+        self.remove_btn.pack(side="left")
+        self.restore_btn.pack(side="left", padx=6)
+        ttk.Label(bar, textvariable=self.removed_note, foreground=ui.STYLE["hint_color"]).pack(side="left")
+        self.list = ttk.Treeview(box, columns=LIST_COLUMNS, show="tree headings", selectmode="extended")
         self.list.heading("#0", text=TEXT["session_viewer_file_column"])
         self.list.column("#0", width=190, stretch=False)
         for c in LIST_COLUMNS:
@@ -152,6 +166,7 @@ class SessionViewer(ReplayWindow):
             width = {"club": 95, "carry": 68, "total": 68, "roll": 58}.get(c, 110)
             self.list.column(c, width=width, anchor="w" if c == "club" else "e", stretch=False)
         self.list.tag_configure("file", font=self.bold)
+        self.list.tag_configure("removed", foreground=ui.STYLE["hint_color"])
         down, across = (ttk.Scrollbar(box, orient=o, command=c) for o, c in
                         (("vertical", self.list.yview), ("horizontal", self.list.xview)))
         self.list.configure(yscrollcommand=down.set, xscrollcommand=across.set)
@@ -159,6 +174,7 @@ class SessionViewer(ReplayWindow):
         down.pack(side="right", fill="y")
         self.list.pack(fill="both", expand=True)
         self.list.bind("<<TreeviewSelect>>", self.on_list)
+        self.list.bind("<Delete>", lambda _e: self.change(True))
 
         box = ttk.LabelFrame(left, text=TEXT["session_viewer_selected"], width=CFG["list_width"],
                              height=CFG["stats_height"])
@@ -187,6 +203,46 @@ class SessionViewer(ReplayWindow):
         self.book.bind("<<NotebookTabChanged>>", lambda _e: self.show_page())
 
     # ------------------------------------------------------------------ data
+    def leave_out_removed(self):
+        self.removed_keys = removed_shots.load()
+        self.shots = pd.concat(removed_shots.left_in(g) for _, g in self.every.groupby("file_no")).sort_index()
+        self.removed = self.every.drop(self.shots.index)
+        left = set(zip(self.shots.player, self.shots.session))
+        self.all_sessions = [s for s in self.every_session if s in left]
+
+    def change(self, remove):
+        """Removes the shots chosen in the list, or brings the chosen removed shots back. They stay chosen, so the
+        other button undoes it."""
+        chosen = [i for i in self.chosen() if (i in self.removed.index) != remove]
+        if not chosen:
+            return
+        try:
+            removed_shots.mark(set(removed_shots.keys(self.every.loc[chosen])), remove)
+        except (OSError, ValueError) as e:
+            messagebox.showerror(TEXT["error_title"], str(e), parent=self)
+            return
+        if not remove:  # an unticked club stays off the graphs
+            off = {g["key"] for g in self.tree_clubs.groups if g["var"].get() == 0}
+            self.tree_clubs.off |= {i for i in chosen if self.every.club[i] in off}
+        first = f"shot{chosen[0]}"
+        above = self.list.prev(first) or self.list.parent(first)
+        self.list_again(chosen)
+        if self.list.exists(above):
+            self.list.focus(above)  # so that the Down key goes on with the next shot
+
+    def list_again(self, chosen):
+        place = self.list.yview()[0]
+        self.leave_out_removed()
+        self.refresh_sessions()
+        self.apply_filters()
+        self.list.selection_set([f"shot{i}" for i in chosen if self.list.exists(f"shot{i}")])
+        self.list.yview_moveto(place)
+
+    def refresh_removed(self, _event=None):
+        """Follows what another Session viewer removed or brought back since this window was last used."""
+        if removed_shots.load() != self.removed_keys:
+            self.list_again(self.chosen())
+
     def apply_filters(self):
         self.active = sorted(self.tree_clubs.checked())
         self.view = self.shots.loc[self.active]
@@ -198,15 +254,36 @@ class SessionViewer(ReplayWindow):
         self.show_page()
 
     def fill_list(self):
+        self.closed = {f for f in self.list.get_children() if not self.list.item(f, "open")}
         self.list.delete(*self.list.get_children())
         for (player, session), g in self.view.groupby(["player", "session"], sort=False):
-            file = self.list.insert("", "end", text=f"{player}  |  {session}", open=True, tags=("file",),
-                                    values=(f"{len(g)} shots",))
-            for r in g.itertuples():
-                cells = ["" if pd.isna(v := getattr(r, c)) else v if c == "club" else
-                         f"{v:.0f}" if c == "roll" else STAT[c][1].format(v) for c in LIST_COLUMNS]
-                self.list.insert(file, "end", iid=f"shot{r.Index}", text=f"#{r.shot_no}   {r.date:%H:%M}", values=cells)
+            self.list_shots(g, "{r.shot_no}   {r.date:%H:%M}", f"file:{player}|{session}",
+                            text=f"{player}  |  {session}", tags=("file",))
+        if len(self.removed):
+            self.list_shots(self.removed, "{r.shot_no}   {r.date:%b %d}  {r.player}", "removed",
+                            text=TEXT["session_viewer_removed"], tags=("file", "removed"))
+        self.removed_note.set(TEXT["session_viewer_removed_note"].format(n=len(self.removed)) if len(self.removed)
+                              else TEXT["session_viewer_remove_hint"])
         self.follow_in_list()
+        self.show_buttons()
+
+    def list_shots(self, shots, caption, file, text, tags):
+        self.list.insert("", "end", iid=file, text=text, open=file not in self.closed, tags=tags,
+                         values=(f"{len(shots)} shots",))
+        for r in shots.itertuples():
+            cells = ["" if pd.isna(v := getattr(r, c)) else v if c == "club" else
+                     f"{v:.0f}" if c == "roll" else STAT[c][1].format(v) for c in LIST_COLUMNS]
+            self.list.insert(file, "end", iid=f"shot{r.Index}", text="#" + caption.format(r=r), values=cells, tags=tags[1:])
+
+    def chosen(self):
+        return [int(i[4:]) for i in self.list.selection() if i.startswith("shot")]
+
+    def show_buttons(self):
+        removed = sum(i in self.removed.index for i in self.chosen())
+        for button, name, n in ((self.remove_btn, "remove", len(self.chosen()) - removed),
+                                (self.restore_btn, "restore", removed)):
+            button.configure(text=TEXT[f"session_viewer_{name}_many"].format(n=n) if n > 1 else TEXT[f"session_viewer_{name}"])
+            button.state(["!disabled" if n else "disabled"])
 
     def follow_in_list(self):
         iid = f"shot{self.selected}"
@@ -214,21 +291,28 @@ class SessionViewer(ReplayWindow):
             self.list.selection_set(())
         elif self.list.selection() != (iid,):
             self.list.selection_set(iid)
+            self.list.focus(iid)  # where a Shift-click starts from
             self.list.see(iid)
 
     def on_list(self, _event=None):
-        chosen = self.list.selection()
-        if chosen and chosen[0].startswith("shot"):
-            self.select(int(chosen[0][4:]))
+        self.show_buttons()
+        chosen = self.chosen()
+        shown = [i for i in chosen if i in self.view.index]
+        new = [i for i in shown if i not in self.was_chosen]
+        self.was_chosen = set(chosen)
+        if shown:  # of several, the graphs focus on the one added last
+            self.select(new[-1] if new else self.selected if self.selected in shown else shown[-1], in_list=True)
+        elif chosen or not self.list.selection():  # a removed shot is on no graph; a file's own row changes nothing
+            self.select(None, in_list=True)
 
-    def select(self, sid):
+    def select(self, sid, in_list=False):
         """The one place a shot is selected or (None) released: the list, the statistics and the graphs follow."""
-        if sid == self.selected:
-            return
-        self.selected = sid
-        self.follow_in_list()
-        self.show_statistics()
-        self.show_page()
+        changed, self.selected = sid != self.selected, sid
+        if not in_list:  # the list's own choice may hold more shots than this one
+            self.follow_in_list()
+        if changed:
+            self.show_statistics()
+            self.show_page()
 
     def show_statistics(self):
         self.stats.delete(*self.stats.get_children())

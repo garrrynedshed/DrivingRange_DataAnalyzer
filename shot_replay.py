@@ -215,7 +215,7 @@ class ReplayWindow(tk.Toplevel):
     def refresh_clubs(self):
         sessions = self.tree_sessions.checked()
         keep = [(p, s) in sessions for p, s in zip(self.shots.player, self.shots.session)]
-        sub = self.shots[keep]
+        sub = self.shots.loc[keep]  # .loc: an empty list must give no rows, not no columns
         groups = []
         for club in self.clubs:
             rows = sub[sub.club == club]

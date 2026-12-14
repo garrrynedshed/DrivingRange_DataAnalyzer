@@ -3,12 +3,14 @@
 Run with:  py -m unittest -v test_session_viewer      (about a minute; its windows stay off screen)
 """
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
 
 import graph_drivingRangeCorrelation as report
+import removed_shots
 import session_viewer as sv
 from driving_range_app import App
 
@@ -18,6 +20,9 @@ GRAPHS = {"carry_total": 1, "dispersion": 1, "strike": 4, "trends": 4}  # axes t
 class Viewer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        patch = mock.patch.object(removed_shots, "PATH", Path("no removed shots"))  # whatever the user has removed
+        patch.start()
+        cls.addClassCleanup(patch.stop)
         cls.app = App()
         cls.app.withdraw()
         cls.errors = []
@@ -202,9 +207,10 @@ class Viewer(unittest.TestCase):
 
     def test_all_golfers_and_files(self):
         win = self.open()
-        self.assertEqual(len(win.view), 204)
+        saved = sum(map(len, self.app.sessions.values()))
+        self.assertEqual(len(win.view), saved)
         files = win.list.get_children()
-        self.assertEqual(sum(len(win.list.get_children(f)) for f in files), 204)
+        self.assertEqual(sum(len(win.list.get_children(f)) for f in files), saved)
         self.assertEqual(len(set(win.club_colors.values())), win.shots.club.nunique())
         win.select(37)  # one of Max's drives: compared with Max's drives only, not Alex's
         stats = {win.stats.item(i, "text"): win.stats.item(i, "values") for i in win.stats.get_children()}

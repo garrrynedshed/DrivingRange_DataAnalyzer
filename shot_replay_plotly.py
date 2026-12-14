@@ -25,6 +25,7 @@ import app_interface as ui
 from golf_physics import FLOOR, BallModel
 from golfer_profiles import GolferStore
 from graph_drivingRangeCorrelation import PALETTE, club_order
+from removed_shots import left_in_all
 from shot_replay import YD, fly, prepare_shots
 from shot_stats import DEFAULT_STATS, STAT, STATS, format_stat
 
@@ -45,6 +46,9 @@ def load_shots():
         sessions += [d.assign(player=name, lefty=lefty) for d in store.load_sessions(name)]
     if not sessions:
         raise SystemExit("No golfer data found in " + str(ROOT / ui.STORAGE["folder"]))
+    sessions = left_in_all(sessions)
+    if not sessions:
+        raise SystemExit(ui.TEXT["all_shots_removed"])
     return prepare_shots(sessions)
 
 
@@ -89,7 +93,7 @@ def fmt(sid, col):
 
 def tooltip(sid, stats, point_line):
     r = SHOTS.loc[sid]
-    n = int((SHOTS.session_key == r.session_key).sum())
+    n = int(SHOTS.shot_no[SHOTS.session_key == r.session_key].max())
     head = f"<b>Shot #{r.shot_no} of {n}</b>  |  {r.player}  |  {r.club}<br>{r.session}  {r.date:%H:%M}"
     body = "".join(f"<br>{STAT[c][0]}: <b>{fmt(sid, c)}</b>" for c in stats)
     return f"{head}<br>{point_line}<br>{body}<extra></extra>"

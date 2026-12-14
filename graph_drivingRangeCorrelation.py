@@ -127,6 +127,10 @@ def read_session(path):
     return df
 
 
+def poor_strikes(df):
+    return df.smash < MISHIT_RATIO * df.groupby("club")["smash"].transform("median")
+
+
 def finish_session(df, source):
     """Adds the derived columns (spin clean-up, poor-strike flag and so on) to standardised readings."""
     df = df.copy()
@@ -143,8 +147,7 @@ def finish_session(df, source):
     df["spin_clamped"] = (df.backspin <= 1000.5) | (df.spin_axis.abs() >= 29.99)
     df.loc[df.spin_clamped, spin_cols] = np.nan
 
-    median_smash = df.groupby("club")["smash"].transform("median")
-    df["mishit"] = df.smash < MISHIT_RATIO * median_smash
+    df["mishit"] = poor_strikes(df)
     df["total"] = df.total.where(df.total > 0)  # 0 means not recorded
     df["distance"] = df.total.fillna(df.carry)  # a file without totals still has its carry; see totals_note
     # shortcut: Garmin's own left/right at the finish is not stored, so the line to the landing spot is extended (about
@@ -731,6 +734,9 @@ def label_sessions(dfs):
     """Sorts sessions chronologically and tags each with a `session` label that is unique per golfer."""
     used, out = set(), []
     for d in sorted(dfs, key=lambda d: d.date.min()):
+        if "session" in d:  # named while it was complete, before shots were left out
+            out.append(d)
+            continue
         who = d.player.iloc[0]
         base = f"{d.date.min():%Y-%m-%d}"
         label, n = base, 2
@@ -1086,6 +1092,10 @@ def main(argv=None):
             print(f"Skipped {f.name}: {e}")
     if not sessions:
         sys.exit("No valid session files found.")
+    from removed_shots import left_in_all  # here, because that module uses this one
+    sessions = left_in_all(label_sessions(sessions))
+    if not sessions:
+        sys.exit("All of these shots have been removed in the Session viewer.")
     out = Path(args.output) if args.output else Path(__file__).resolve().parent / "DrivingRange_Report.pdf"
     generate_report(sessions, out, args.each, args.lefty, analyses)
     print(f"{len(sessions)} session(s) analysed. Report written to {out}")

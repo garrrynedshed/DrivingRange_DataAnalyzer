@@ -7,6 +7,7 @@ import numpy as np
 
 import app_interface as ui
 from graph_drivingRangeCorrelation import SINGLE_SECTIONS, COMPARE_SECTIONS
+from removed_shots import left_in
 from range_studio.course import Camera, landscape
 from range_studio.theme import BG, DARK, MINT, WHITE, INK, GREEN, MUTED, EDGE, block, header, button, face, label
 
@@ -70,7 +71,7 @@ class Home:
     def refresh(self):
         app=self.app
         ids=app.ticked_ids() or app.all_sessions()
-        total=sum(len(app.sessions[i]) for i in ids)
+        total=sum(len(left_in(app.sessions[i])) for i in ids)
         if hasattr(self,'hero'):
             if ids:
                 text=f'{len(ids)} session{"s" if len(ids)!=1 else ""}    /    {total} shot{"s" if total!=1 else ""}'

@@ -14,9 +14,20 @@ from range_studio.browser import ShotBrowser
 from range_studio.flight import FlightModel, load_sessions, sample_session
 from range_studio.render import Scene, SWING
 from range_studio.media import ExportDialog, open_movie
+import removed_shots
 from shot_replay import prepare_shots
 
 ANGLES = {'Orbit': (37, 6), 'Tee': (0, 8), 'Side': (90, 7), 'Above': (0, 78)}
+
+
+def fresh_sample():
+    """The sample session, complete: no Session viewer lists it later, so its removed shots could not be brought back."""
+    sample = sample_session()
+    try:
+        removed_shots.mark(set(removed_shots.keys(sample)), False)
+    except (OSError, ValueError):
+        pass  # an unreadable list is reported when the app starts
+    return sample
 
 
 class Studio(tk.Toplevel):
@@ -35,7 +46,8 @@ class Studio(tk.Toplevel):
         self._timer = self._pending = self._drag = None
         self.path = self.scene = self.export_dialog = None
         self.impact_window = None
-        self.sessions, self.names = [], []
+        self.frames, self.sessions, self.names = [], [], []  # frames: complete, also with the removed shots
+        self.removed = removed_shots.load()
         self._build()
         self.bind('<Left>', lambda e: self._shortcut(e, lambda: self.change_shot(-1)))
         self.bind('<Right>', lambda e: self._shortcut(e, lambda: self.change_shot(1)))
@@ -47,8 +59,9 @@ class Studio(tk.Toplevel):
         if not self.sessions:
             from app_interface import TEXT
             self.destroy()
-            raise ValueError(TEXT['replay_no_shots'])
+            raise ValueError(TEXT['all_shots_removed' if self.frames else 'replay_no_shots'])
         self.load(0)
+        self.bind('<FocusIn>', self.refresh_removed)
         self.deiconify()
 
     def _shortcut(self, e, action):
@@ -169,6 +182,14 @@ class Studio(tk.Toplevel):
         shots, skipped = prepare_shots([df])
         if shots.empty:
             return False
+        self.frames.append(df)
+        left = removed_shots.left_in(df)
+        if left is not df:
+            if left.empty:
+                return False
+            shots, skipped = prepare_shots([left])
+            if shots.empty:
+                return False
         self.sessions.append((df,shots,skipped))
         name=f"{df.player.iloc[0]}    ·    {df.date.min():%b %d, %Y   %H:%M}    ·    {len(shots)} shots"
         if name in self.names:
@@ -190,6 +211,35 @@ class Studio(tk.Toplevel):
         self.browser.set_shots(self.shots)
         self.choose(0)
 
+    def refresh_removed(self, event=None):
+        """Lists the shots again when some were removed or brought back since this window was last used."""
+        removed = removed_shots.load()
+        if removed == self.removed:
+            return
+        self.removed = removed
+        self.stop()
+        if self.export_dialog and self.export_dialog.winfo_exists() and not self.export_dialog.job:
+            self.export_dialog.destroy()
+        shown, shot_no, club = self.frame, self.shots.shot_no.iloc[self.index], self.browser.club.get()
+        before = self.frames, self.sessions, self.names
+        self.frames, self.sessions, self.names = [], [], []
+        for df in before[0]:
+            self.add_frame(df)
+        if not self.sessions:  # stay open: closing would also close the Session viewer that can bring them back
+            self.frames, self.sessions, self.names = before
+            self.source.config(text='All shots removed. Bring them back in Session analysis.')
+            return
+        same = [i for i, (df, _, _) in enumerate(self.sessions) if df.equals(shown)]
+        self.load(same[0] if same else 0)
+        if not same:
+            return
+        if club in self.browser.club.cget('values'):
+            self.browser.club.set(club)
+            self.browser._filter()
+        numbers = self.shots.shot_no.tolist()
+        at = numbers.index(shot_no) if shot_no in numbers else -1
+        self.choose(at if at in self.browser.visible_ids else self.browser.visible_ids[0])
+
     def change_hand(self, event):
         lefty = self.hand.current() == 1
         self.frame['lefty'] = lefty
@@ -198,14 +248,18 @@ class Studio(tk.Toplevel):
         self.redraw_later(1)
 
     def import_csv(self):
+        from app_interface import TEXT
         from graph_drivingRangeCorrelation import load_session
         path=filedialog.askopenfilename(parent=self,title='Preview a session',filetypes=[('Shot data','*.csv')])
         if not path:
             return
         try:
             df=load_session(Path(path))
+            held=len(self.frames)
             if not self.add_frame(df):
-                raise ValueError('No shots have enough launch data for replay.')
+                removed=len(self.frames)>held
+                del self.frames[held:]
+                raise ValueError(TEXT['all_shots_removed'] if removed else 'No shots have enough launch data for replay.')
             self.load(len(self.sessions)-1)
         except Exception as ex:
             messagebox.showerror('Could not open session',str(ex),parent=self)
@@ -213,9 +267,12 @@ class Studio(tk.Toplevel):
     def analysis(self):
         from session_viewer import SessionViewer
         self.stop()
-        win=SessionViewer(self,[self.frame])
         row=self.shots.iloc[self.index]
-        matches=win.shots.index[(win.shots.shot_no==row.shot_no) & (win.shots.player==row.player)]
+        # Every session of this golfer. A preview of a saved session counts once; the session on screen wins.
+        golfer=self.frame.player.iloc[0]  # not row.player: a file can hold a few shots by someone else
+        own={(df.date.min(),len(df)):df for df in [*self.frames,self.frame] if df.player.iloc[0]==golfer}
+        win=SessionViewer(self,list(own.values()))
+        matches=win.shots.index[(win.shots.shot_no==row.shot_no) & (win.shots.date==row.date)]
         if len(matches)==1:
             win.select(matches[0])
         return win
@@ -422,7 +479,13 @@ def main():
     except (OSError, ValueError, KeyError) as ex:
         messagebox.showwarning('Profiles unavailable', f'Using sample shots. {ex}',parent=root)
         sessions=[]
-    viewer=Studio(root,sessions or [sample_session()])
+    removed_shots.load()
+    removed_shots.warn(root)
+    if sessions and not removed_shots.left_in_all(sessions):
+        from app_interface import TEXT
+        messagebox.showinfo('Range Studio',TEXT['all_shots_removed'],parent=root)
+        sessions=[]
+    viewer=Studio(root,sessions or [fresh_sample()])
     root.wait_window(viewer)
     root.destroy()
 
