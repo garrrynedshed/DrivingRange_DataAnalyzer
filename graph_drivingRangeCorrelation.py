@@ -120,6 +120,21 @@ def read_session(path):
                 if unit in table:
                     df[col] = df[col] * table[unit]
 
+    # Live R10 may supply a real carry alongside a simulated finish. Retain
+    # only the two source flags, never free-form notes, in golfer profiles.
+    notes = raw.get("Note", pd.Series("", index=raw.index)).fillna("").str.lower()
+    live = notes.str.startswith("live r10")
+    estimated = notes.str.contains(r"simulat|estimat")
+    for key, field in DISTANCE_FLAGS.items():
+        metric = key.split("_")[0]
+        if "Session Start" in raw:
+            known = raw[field].eq("True") if field in raw else False
+        elif metric == "carry":
+            known = ~estimated | (live & ~notes.str.contains("carry"))
+        else:
+            known = ~live & ~estimated
+        df[key] = known & df[metric].gt(0) & np.isfinite(df[metric])
+
     # Stable: some files have times without seconds, and shots from the same minute must keep the file's order.
     df = df.dropna(subset=["date", "club", "carry"]).sort_values("date", kind="stable").reset_index(drop=True)
     if df.empty:
@@ -176,11 +191,14 @@ def session_fingerprint(df):
 # Profile storage keeps standardised readings under the launch monitor's own column names.
 STORE_NAMES = {"club": "Club Type", "date": "Date", "player": "Player", "spin_type": "Spin Rate Type",
                **{col: src for src, col in COLS.items()}}
-STORE_COLUMNS = ["Session Start", "Source File", *STORE_NAMES.values()]
+DISTANCE_FLAGS = {"carry_measured": "Carry Measured", "total_measured": "Total Measured"}
+STORE_COLUMNS = ["Session Start", "Source File", *STORE_NAMES.values(), *DISTANCE_FLAGS.values()]
 
 
 def to_store_frame(raw, start, source):
     out = raw.rename(columns=STORE_NAMES)[list(STORE_NAMES.values())].copy()
+    for key, field in DISTANCE_FLAGS.items():
+        out[field] = raw[key].eq(True) if key in raw else False
     out["Date"] = out["Date"].dt.strftime("%Y-%m-%d %H:%M:%S")
     out.insert(0, "Session Start", start)
     out.insert(1, "Source File", source)
@@ -192,6 +210,11 @@ def from_store_frame(rows):
     raw["date"] = pd.to_datetime(raw["date"])
     for col in COLS.values():
         raw[col] = pd.to_numeric(raw[col], errors="coerce")
+    # Sessions saved before the flags existed: only r10_live.py writes estimated distances, into files with this name.
+    exported = ~rows["Source File"].str.startswith("Live_R10-")
+    for key, field in DISTANCE_FLAGS.items():
+        flag = raw.pop(field) if field in raw else pd.Series("", index=raw.index)
+        raw[key] = flag.eq("True") | (flag.eq("") & exported & raw[key.split("_")[0]].gt(0))
     raw["spin_type"] = raw["spin_type"].replace("", np.nan)
     return raw.sort_values("date", kind="stable").reset_index(drop=True)
 
@@ -559,6 +582,11 @@ def page_strike(df, st, clubs, colors, lefty=False):
 
     ax = fig.add_subplot(gs[1, 1])
     d = df.dropna(subset=["path", "face"])
+    if d.empty:
+        ax.set_title("Face vs path")
+        ax.text(.5, .5, "No paired face and path readings", ha="center", va="center", transform=ax.transAxes)
+        ax.set_axis_off()
+        return fig
     lim = np.ceil(max(d.path.abs().max(), d.face.abs().max()) / 5) * 5 + 2
     ax.fill_between([-lim, lim], [-lim, lim], [lim, lim], color="#ef9a9a", alpha=0.12)
     ax.fill_between([-lim, lim], [-lim, lim], [-lim, -lim], color="#90caf9", alpha=0.12)
@@ -758,12 +786,13 @@ def summarize_sessions(df):
 
 def page_progress_trends(ss, sessions, clubs, colors):
     fig = new_page("Progress Across Sessions", "Solid-strike average per club for each session, oldest to newest.")
+    fig.analysis_data = (None, "progress", None)
     gs = fig.add_gridspec(2, 3, left=0.06, right=0.98, top=0.87, bottom=0.16, hspace=0.55, wspace=0.3)
     x = np.arange(len(sessions))
     for k, (col, title) in enumerate(TREND_METRICS):
         ax = fig.add_subplot(gs[k // 3, k % 3])
         for club in clubs:
-            ax.plot(x, [ss[col].get((s, club), np.nan) for s in sessions], marker="o", color=colors[club])
+            ax.plot(x, [ss[col].get((s, club), np.nan) for s in sessions], marker="o", color=colors[club], label=club)
         ax.set(title=title, xticks=x, xticklabels=sessions)
         ax.tick_params(axis="x", rotation=45, labelsize=7)
         style(ax)
@@ -776,6 +805,7 @@ def page_dispersion_compare(df, sessions, clubs):
     w = FAIRWAY_HALF_WIDTH
     fig = new_page("Dispersion by Session", f"Where each shot finished, per club and session. Dashed ellipses hold ~80% of "
                                            f"solid strikes; green corridor = +/-{w} yd; x = poor strike.")
+    fig.analysis_data = (df, "dispersion_cmp", None)
     cols = min(3, len(clubs))
     gs = fig.add_gridspec(int(np.ceil(len(clubs) / cols)), cols, left=0.07, right=0.97, top=0.87, bottom=0.16,
                           hspace=0.4, wspace=0.25)
@@ -790,8 +820,8 @@ def page_dispersion_compare(df, sessions, clubs):
             if g.empty:
                 continue
             solid, bad = g[~g.mishit], g[g.mishit]
-            ax.scatter(solid.side, solid.distance, color=scol[s], s=30, edgecolor="white", linewidth=0.5, zorder=3)
-            ax.scatter(bad.side, bad.distance, color=scol[s], marker="x", s=45, linewidth=1.6, zorder=3)
+            per_shot(ax.scatter, solid.side, solid.distance, color=scol[s], s=30, edgecolor="white", linewidth=0.5, zorder=3)
+            per_shot(ax.scatter, bad.side, bad.distance, color=scol[s], marker="x", s=45, linewidth=1.6, zorder=3)
             draw_ellipse(ax, solid.side, solid.distance, scol[s])
         total = df[df.club == club].distance
         ax.set(title=club, xlim=(-lim, lim), ylim=(max(0, total.min() * 0.85), total.max() * 1.1),
@@ -927,11 +957,13 @@ def totals_note(df):
     return f" | {n} of {len(df)} shots have no total distance: charts use their carry or leave them out" if n else ""
 
 
-def labelled_figures(titles, keys, makers, footer):
+def labelled_figures(titles, keys, makers, footer, *, shots=None, summary=None):
     """Builds the figures for each key; returns [(label, figure)]."""
     out = []
     for key in keys:
         for i, fig in enumerate(makers[key]()):
+            if shots is not None and key in ("dispersion", "distance", "strike", "trends", "correlation"):
+                fig.analysis_data = (shots, key, summary)
             fig.text(0.5, 0.012, footer, ha="center", fontsize=8, color="#888888")
             out.append((titles[key] + (" (cont.)" if i else ""), fig))
     return out
@@ -954,7 +986,8 @@ def single_figures(df, lefty, keys):
     }
     player = df.player.iloc[0] if "player" in df else "Golfer"
     return labelled_figures(SINGLE_SECTIONS, keys, makers,
-                            f"{player} | {df.date.min():%Y-%m-%d} driving range session" + totals_note(df))
+                            f"{player} | {df.date.min():%Y-%m-%d} driving range session" + totals_note(df),
+                            shots=df, summary=st)
 
 
 def golfer_figures(df, golfers):
@@ -967,13 +1000,14 @@ def golfer_figures(df, golfers):
 
     def chart():
         fig = new_page("Golfer Comparison", "Solid-strike average per club across all of each golfer's sessions.")
+        fig.analysis_data = (None, "golfers", None)
         gs = fig.add_gridspec(2, 3, left=0.06, right=0.98, top=0.87, bottom=0.18, hspace=0.6, wspace=0.3)
         x, w = np.arange(len(clubs)), 0.8 / len(golfers)
         for k, (col, title) in enumerate(TREND_METRICS):
             ax = fig.add_subplot(gs[k // 3, k % 3])
             for j, g in enumerate(golfers):
                 ax.bar(x + (j - (len(golfers) - 1) / 2) * w, [stats[g][col].get(c, np.nan) for c in clubs], w,
-                       color=colors[g])
+                       color=colors[g], label=names[g])
             ax.set(title=title, xticks=x, xticklabels=clubs)
             ax.tick_params(axis="x", rotation=30, labelsize=7)
             style(ax)

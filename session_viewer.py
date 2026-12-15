@@ -11,7 +11,7 @@ from tkinter import messagebox, ttk
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.collections import PathCollection
 from matplotlib.container import BarContainer
 from matplotlib.text import Text
@@ -20,6 +20,7 @@ import app_interface as ui
 import graph_drivingRangeCorrelation as report
 import removed_shots
 from shot_replay import ReplayWindow
+from shot_follow import ShotPreview
 from shot_stats import DEFAULT_STATS, STAT, STATS, format_stat, in_order
 
 CFG, TEXT = ui.SESSION_VIEWER, ui.TEXT
@@ -82,14 +83,15 @@ def add_note(ax, text, xy=None):
     """Writes text in the emptiest spot of the chart, as near to the point xy as possible, with a line to that point.
     Shots, lines, bars and other texts count as taken; without xy the text goes near the top."""
     draw, pad = ax.figure.canvas.get_renderer(), 8
-    taken = [ax.transData.transform(np.ma.filled(np.ma.asarray(c.get_offsets(), dtype=float), np.nan))
+    shots = [ax.transData.transform(np.ma.filled(np.ma.asarray(c.get_offsets(), dtype=float), np.nan))
              for c in ax.collections if isinstance(c, PathCollection)]
-    taken += [line.get_transform().transform(line.get_xydata()) for line in ax.lines]
+    taken = [line.get_transform().transform(line.get_xydata()) for line in ax.lines]
     taken += [ax.transData.transform([(b.get_x() + b.get_width() / 2, part * b.get_height()) for part in (0, 0.25, 0.5, 0.75, 1)])
               for bars in ax.containers if isinstance(bars, BarContainer) for b in bars]
     taken += [np.vstack([box.corners(), [(box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2]])
               for box in (Text.get_window_extent(t, draw) for t in ax.texts if t.get_text())]
-    taken = np.vstack([np.empty((0, 2)), *taken])
+    weight = np.repeat([10, 1], [sum(map(len, shots)), sum(map(len, taken))])  # rather over a line or text than a shot
+    taken = np.vstack([np.empty((0, 2)), *shots, *taken])
     known = xy is not None and np.isfinite(xy).all()
     note = ax.annotate(text, xy if known else (0, 0), xytext=(0, 0), textcoords="axes fraction", fontsize=9, zorder=30,
                        annotation_clip=False,  # otherwise it is not drawn when xy lies outside the chart
@@ -98,12 +100,103 @@ def add_note(ax, text, xy=None):
     size, area = Text.get_window_extent(note, draw), ax.bbox
     x, y = (g.ravel() for g in np.meshgrid(np.linspace(area.x0 + pad, area.x1 - size.width - pad, 40),
                                            np.linspace(area.y0 + pad, area.y1 - size.height - pad, 40)))
-    covers = sum(((px > x - pad) & (px < x + size.width + pad) & (py > y - pad) & (py < y + size.height + pad)).astype(int)
-                 for px, py in taken)
+    covers = sum(w * ((px > x - pad) & (px < x + size.width + pad) & (py > y - pad) & (py < y + size.height + pad))
+                 for w, (px, py) in zip(weight, taken))
     aim = ax.transData.transform(xy) if known else ((area.x0 + area.x1) / 2, area.y1)
     best = np.argmin(covers * 1e5 + np.hypot(x + size.width / 2 - aim[0], y + size.height / 2 - aim[1]))
     note.xyann = ax.transAxes.inverted().transform((x[best], y[best]))
     return note
+
+
+class AnalysisToolbar(NavigationToolbar2Tk):
+    """Keep inspection and navigation inside the active report tab."""
+    toolitems = tuple(item for item in NavigationToolbar2Tk.toolitems
+                      if item[0] in ("Home", "Back", "Forward", "Pan", "Zoom"))
+
+    def __init__(self, rows, page, key, summary=None, *, selectable=True):
+        self.rows, self.page, self.key, self.summary = rows, page, key, summary
+        self.selectable = selectable
+        super().__init__(page["canvas"], page["frame"])
+        self.idle = ("Hover for shot details  ·  Click to select" if selectable and page["plotted"]
+                     else "Hover for details  ·  Home resets the graph")
+        self.set_message(self.idle)
+        self.canvas.mpl_connect("figure_leave_event", self.leave)
+
+    def leave(self, event):
+        self.set_message(self.idle if not self.mode else str(self.mode))
+
+    def summary_at(self, event):
+        ax = event.inaxes
+        if ax is None:
+            return
+        if self.key == "progress":
+            i = round(event.xdata)
+            for line in ax.lines:
+                if 0 <= i < len(line.get_ydata()) and line.contains(event)[0]:
+                    return (f"{line.get_label()}  ·  {ax.get_xticklabels()[i].get_text()}\n"
+                            f"{ax.get_title()}  {line.get_ydata()[i]:.2f}")
+        if self.key == "golfers":
+            for bars in ax.containers:
+                for tick, bar in zip(ax.get_xticklabels(), bars):
+                    if bar.contains(event)[0]:
+                        return f"{bars.get_label()}  ·  {tick.get_text()}\n{ax.get_title()}  {bar.get_height():.2f}"
+        if self.key == "correlation" and ax.images:
+            x, y = round(event.xdata), round(event.ydata)
+            matrix = ax.images[0].get_array()
+            if 0 <= y < matrix.shape[0] and 0 <= x < matrix.shape[1]:
+                value = matrix[y, x]
+                score = "No reading" if np.ma.is_masked(value) else f"r = {value:+.3f}"
+                return f"{ax.get_yticklabels()[y].get_text()}  ×  {ax.get_xticklabels()[x].get_text()}\n{score}"
+        if self.key == "distance":
+            club = next((line.get_label() for line in ax.lines
+                         if line.get_label() in self.summary.index and line.contains(event)[0]), None)
+            if ax is ax.figure.axes[1]:
+                i = round(event.xdata)
+                if 0 <= i < len(self.summary) and abs(event.xdata - i) <= .35:
+                    club = self.summary.index[i]
+            if club is not None:
+                avg = self.summary.loc[club]
+                return f"{club}  ·  Solid strikes\nCarry {avg.carry:.1f} yd  ·  Distance {avg.distance:.1f} yd"
+        if self.key in ("dispersion", "correlation"):
+            for bars in ax.containers:
+                if not isinstance(bars, BarContainer):
+                    continue
+                for tick, bar in zip(ax.get_yticklabels(), bars):
+                    if bar.contains(event)[0]:
+                        if self.key == "dispersion":
+                            return f"{tick.get_text()}  ·  {bars.get_label()}  ·  {bar.get_width():.1f}%"
+                        return f"{ax.get_title()}\n{tick.get_text()}  ·  r = {bar.get_width():+.3f}"
+
+    def mouse_move(self, event):
+        super().mouse_move(event)
+        if self.mode:
+            return
+        sid = SessionViewer.shot_at(self.page, event)
+        self.canvas.get_tk_widget().configure(cursor="hand2" if self.selectable and sid is not None else "")
+        if sid is None:
+            self.set_message(self.summary_at(event) or self.idle)
+            return
+        row = self.rows.loc[sid]
+        values = [reading(row, col) for col in ("carry", "total")]
+        for ax, art, ids, _ in self.page["plotted"]:
+            if ax is event.inaxes and sid in ids:
+                for col in art.columns:
+                    value = reading(row, col)
+                    if value and value not in values:
+                        values.append(value)
+                break
+        self.set_message(f"{row.player}  ·  {row.date:%b %d %H:%M}  ·  {row.club}  ·  Shot {row.shot_no}\n"
+                         + "  ·  ".join(values))
+
+
+class ReportToolbar(AnalysisToolbar):
+    """The separate Analysis graphs window also offers save and layout controls."""
+    toolitems = NavigationToolbar2Tk.toolitems
+
+    def __init__(self, canvas, frame):
+        rows, key, summary = canvas.figure.analysis_data
+        page = dict(canvas=canvas, frame=frame, plotted=plotted_shots(canvas.figure))
+        super().__init__(rows, page, key, summary, selectable=False)
 
 
 class SessionViewer(ReplayWindow):
@@ -112,6 +205,13 @@ class SessionViewer(ReplayWindow):
     def __init__(self, parent, sessions):
         sessions = report.label_sessions(sessions)
         shots = pd.concat([d.assign(file_no=n) for n, d in enumerate(sessions)], ignore_index=True)
+        for column in (*READINGS, "spin_sim", "axis_sim"):
+            if column not in shots:
+                shots[column] = np.nan
+        for column in ("launch", "launch_dir", "ball_speed"):
+            shots[column] = pd.to_numeric(shots[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        if "lefty" not in shots:
+            shots["lefty"] = False
         shots = shots.sort_values("date", kind="stable").reset_index(drop=True)  # every shot, also without launch data
         shots["roll"] = shots.total - shots.carry
         self.every = shots  # with the removed shots; self.shots is without them, under the same index
@@ -136,7 +236,16 @@ class SessionViewer(ReplayWindow):
 
     def build_controls(self):
         self.hint = tk.StringVar()
-        ttk.Label(self, textvariable=self.hint, foreground=ui.STYLE["hint_color"]).pack(fill="x", padx=14, pady=(6, 0))
+        row = ttk.Frame(self)
+        row.pack(fill="x", padx=10, pady=3)
+        self.compare_btn = ttk.Button(row, text="Compare clubs", command=self.compare_clubs)
+        self.compare_btn.pack(side="right")
+        ttk.Label(row, textvariable=self.hint, foreground=ui.STYLE["hint_color"]).pack(side="left", fill="x", expand=True)
+        self.follow = ShotPreview(self)
+
+    def compare_clubs(self):
+        import club_comparison
+        club_comparison.open_comparison(self)
 
     def build_figure(self):
         panes = ttk.PanedWindow(self, orient="horizontal")
@@ -174,6 +283,7 @@ class SessionViewer(ReplayWindow):
         down.pack(side="right", fill="y")
         self.list.pack(fill="both", expand=True)
         self.list.bind("<<TreeviewSelect>>", self.on_list)
+        self.list.bind("<Return>", self.follow.replay)
         self.list.bind("<Delete>", lambda _e: self.change(True))
 
         box = ttk.LabelFrame(left, text=TEXT["session_viewer_selected"], width=CFG["list_width"],
@@ -240,8 +350,11 @@ class SessionViewer(ReplayWindow):
 
     def refresh_removed(self, _event=None):
         """Follows what another Session viewer removed or brought back since this window was last used."""
+        problem = removed_shots.problem
         if removed_shots.load() != self.removed_keys:
             self.list_again(self.chosen())
+        elif problem != removed_shots.problem:
+            self.follow.show()
 
     def apply_filters(self):
         self.active = sorted(self.tree_clubs.checked())
@@ -332,6 +445,7 @@ class SessionViewer(ReplayWindow):
     # ------------------------------------------------------------------ graphs
     def show_page(self):
         """Draws the visible tab if its shots changed, and focuses it on the selected shot."""
+        self.follow.show()
         key = list(PAGES)[self.book.index("current")]
         page = self.pages[key]
         if key in self.stale:
@@ -344,7 +458,7 @@ class SessionViewer(ReplayWindow):
     def draw_page(self, key, page):
         for w in page["frame"].winfo_children():
             w.destroy()
-        page.update(canvas=None, plotted=[], marks=[], focus=None)
+        page.update(canvas=None, toolbar=None, plotted=[], marks=[], focus=None)
         open_before = set(plt.get_fignums())
         df = self.view
         if df.groupby(["player", "session"]).ngroups > 1:
@@ -356,7 +470,8 @@ class SessionViewer(ReplayWindow):
             clubs = report.club_order(df)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")  # averages of readings none of the shots have
-                fig = PAGES[key](df, report.summarize(df, clubs), clubs, self.club_colors,
+                summary = report.summarize(df, clubs)
+                fig = PAGES[key](df, summary, clubs, self.club_colors,
                                  hands.pop() if len(hands) == 1 else None)
         except (ValueError, KeyError):  # the page's axes cannot be scaled without readings
             ttk.Label(page["frame"], text=TEXT["session_viewer_unavailable"]).pack(pady=40)
@@ -366,13 +481,13 @@ class SessionViewer(ReplayWindow):
                 plt.close(n)  # this window keeps the figure; pyplot need not
         fig.text(0.97, 0.02, report.totals_note(df).strip(" |"), fontsize=8, color="#555555", ha="right")
         page["canvas"] = canvas = FigureCanvasTkAgg(fig, master=page["frame"])
-        canvas.get_tk_widget().pack(fill="both", expand=True)
         page["plotted"] = plotted_shots(fig)
+        page["toolbar"] = AnalysisToolbar(self.shots, page, key, summary)
+        canvas.get_tk_widget().pack(fill="both", expand=True)
         canvas.mpl_connect("resize_event", lambda _e: self.focus_page(key, page))  # the free spots have moved
         canvas.mpl_connect("button_press_event",
-                           lambda e: e.button == 1 and e.inaxes and self.select(self.shot_at(page, e)))
-        canvas.mpl_connect("motion_notify_event", lambda e: canvas.get_tk_widget().configure(
-            cursor="hand2" if self.shot_at(page, e) is not None else ""))
+                           lambda e: e.button == 1 and e.inaxes and not canvas.toolbar.mode
+                           and self.select(self.shot_at(page, e)))
 
     @staticmethod
     def shot_at(page, event):

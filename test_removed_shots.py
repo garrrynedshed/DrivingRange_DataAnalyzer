@@ -294,6 +294,16 @@ class RemovedShots(unittest.TestCase):
         self.assertEqual((studio.browser.club.get(), len(studio.browser.visible_ids)), ("7 Iron", 4))
         self.assertEqual(int(studio.shots.shot_no[studio.index]), 6)
 
+    def test_a_changed_hand_also_reaches_a_fully_removed_session(self):
+        studio = self.off_screen(self.app.replay())
+        whole = set(removed_shots.keys(studio.sessions[1][0]))
+        removed_shots.mark(whole, True)
+        studio.refresh_removed()
+        studio.show_profile(self.app.store, dict(golfer="Ann", hand="left", entries=None))
+        removed_shots.mark(whole, False)
+        studio.refresh_removed()
+        self.assertTrue(all(df.lefty.all() for df, _, _ in studio.sessions))
+
     def test_previewing_a_removed_session_says_so_and_keeps_no_copy(self):
         studio = self.off_screen(self.app.replay())
         other = sample_session().assign(player="Bo")

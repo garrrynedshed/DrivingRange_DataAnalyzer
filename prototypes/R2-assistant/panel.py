@@ -25,6 +25,7 @@ from window_video import WindowVideo  # noqa: E402
 
 SAVED = Path(__file__).with_name("saved_tasks.json")
 VIDEOS = Path.home() / "Videos"
+R13_ENABLED = False  # Deferred until the customer resumes editable plan review.
 WAITING, DONE, FAILED, NOT_YET = "\u2022", "\u2713", "\u2717", "\u2013"
 
 
@@ -32,7 +33,9 @@ class AssistantPanel(tk.Toplevel):
     def __init__(self, app, client=None, saved=SAVED, videos=VIDEOS):
         super().__init__(app)
         self.app, self.client, self.saved_path, self.videos = app, client, Path(saved), Path(videos)
-        self.store, self.answers, self.busy = open_store(), queue.Queue(), False
+        self.store, self.busy = open_store(), False
+        self.answers, self.poll_timer = queue.Queue(), None
+        self.review_origin = None
         self.last_task, self.replay = None, None  # (request, steps) that can be saved; the replay last opened
         self.pending, self.video = None, None  # (request, steps, checked steps) waiting for the OK; video being made
         self.title("Golf assistant (prototype)")
@@ -43,15 +46,16 @@ class AssistantPanel(tk.Toplevel):
         row = ttk.Frame(self)
         row.pack(fill="x", **pad)
         self.text = tk.StringVar()
-        entry = ttk.Entry(row, textvariable=self.text)
-        entry.pack(side="left", fill="x", expand=True)
-        entry.bind("<Return>", lambda _e: self.send())
+        self.entry = ttk.Entry(row, textvariable=self.text)
+        self.entry.pack(side="left", fill="x", expand=True)
+        self.entry.bind("<Return>", lambda _e: self.go.invoke())
         self.go = ttk.Button(row, text="Go", command=self.send)
         self.go.pack(side="left", padx=(6, 0))
         row = ttk.Frame(self)
         row.pack(fill="x", **pad)
         ttk.Label(row, text="Saved tasks").pack(side="left")
-        self.pick = ttk.Combobox(row, state="readonly")
+        self.saved_selection = tk.StringVar(self)
+        self.pick = ttk.Combobox(row, state="readonly", textvariable=self.saved_selection)
         self.pick.pack(side="left", fill="x", expand=True, padx=6)
         self.run_btn = ttk.Button(row, text="Run", command=self.run_saved)
         self.run_btn.pack(side="left")
@@ -80,13 +84,20 @@ class AssistantPanel(tk.Toplevel):
         self.ok_btn.pack(side="left")
         self.cancel_btn = ttk.Button(row, text="Cancel", command=self.cancel, state="disabled")
         self.cancel_btn.pack(side="left", padx=(6, 0))
+        self.review_label = None
+        self.review_traces = []
+        if R13_ENABLED:
+            self.review_label = ttk.Label(self, wraplength=385, font="TkHeadingFont")
+            self.review_label.pack(side="bottom", fill="x", padx=10)
+            self.review_traces = [(var, var.trace_add("write", lambda *_, v=var: self.input_changed(v)))
+                                  for var in (self.text, self.saved_selection)]
         body.pack(fill="both", expand=True, **pad)
         self.lines = []
         self.current_step = None
         self.message_trace = self.message.trace_add("write", lambda *_: self.render_steps())
         self.render_steps()
         self.refresh_saved()
-        entry.focus_set()
+        self.entry.focus_set()
 
     @staticmethod
     def move_focus(widget):
@@ -107,24 +118,33 @@ class AssistantPanel(tk.Toplevel):
         except Exception as e:  # shown to the user instead of dying silently in a Tk callback
             self.message.set(f"The golfer profiles could not be read: {e}")
             return
+        self.set_review(self.text, "Typed request")
         self.set_busy(True)
-        self.message.set("Working out the steps...")
-        threading.Thread(target=self.ask, args=(text, catalog), daemon=True).start()
-        self.after(50, self.poll)
+        self.cancel_btn.config(state="normal")
+        self.message.set("Working out the steps... Choose Cancel to edit.")
+        # Keep each reply tied to its submission, even when the same text is retyped.
+        self.answers = queue.Queue()
+        threading.Thread(target=self.ask, args=(text, catalog, self.answers), daemon=True).start()
+        self.poll_timer = self.after(50, self.poll)
 
-    def ask(self, text, catalog):
+    def ask(self, text, catalog, replies=None):
         """Background thread: no Tk in here."""
+        if replies is None:
+            replies = self.answers
         try:
-            self.answers.put((text, ask(text, catalog, self.client)[0]))
+            replies.put((text, ask(text, catalog, self.client)[0]))
         except Exception as e:
-            self.answers.put((text, e if isinstance(e, PlanProblem) else PlanProblem(f"Something went wrong: {e}")))
+            replies.put((text, e if isinstance(e, PlanProblem) else PlanProblem(f"Something went wrong: {e}")))
 
     def poll(self):
         try:
             text, answer = self.answers.get_nowait()
         except queue.Empty:
-            self.after(50, self.poll)
+            self.poll_timer = self.after(50, self.poll)
             return
+        self.poll_timer = None
+        self.set_review()
+        self.cancel_btn.config(state="disabled")
         self.set_busy(False)
         if isinstance(answer, PlanProblem):
             self.message.set(str(answer))
@@ -140,8 +160,34 @@ class AssistantPanel(tk.Toplevel):
         if busy:
             self.save_btn.config(state="disabled")
 
+    def set_review(self, origin=None, label=""):
+        if self.review_label is not None:
+            self.review_origin = origin
+            self.review_label.config(text=label)
+        else:
+            # Keep a pending plan tied to its inputs while editable review is off.
+            for control in (self.entry, self.pick, self.go, self.run_btn):
+                control.state(["disabled" if origin is not None else "!disabled"])
+
+    def input_changed(self, variable):
+        if self.review_origin is not variable:
+            return
+        # Tk can emit a write even when the same saved task was reselected.
+        if self.pending and variable.get() == self.pending[0]:
+            return
+        self.forget()
+        self.message.set("")
+        self.review_label.config(text="Request changed. Press Go to review." if variable is self.text
+                                 else "Saved task changed. Press Run to review.")
+
     def forget(self):
         """Drops the last plan, whether it was waiting for the OK or has run."""
+        if self.poll_timer is not None:
+            self.after_cancel(self.poll_timer)
+            self.poll_timer = None
+            self.answers = queue.Queue()
+            self.set_busy(False)
+        self.set_review()
         self.last_task = self.pending = None
         for b in (self.save_btn, self.ok_btn, self.cancel_btn):
             b.config(state="disabled")
@@ -161,7 +207,8 @@ class AssistantPanel(tk.Toplevel):
             return
         self.show_steps([s["label"] for s in ready])
         self.pending = (text, steps, ready)
-        self.message.set(f"{text}\nShall I do these steps? Nothing happens until you click OK.")
+        self.set_review(self.text, "Typed plan")
+        self.message.set(f"{text}\nChoose OK to run these steps or Cancel to edit.")
         for b in (self.ok_btn, self.cancel_btn):
             b.config(state="normal")
 
@@ -169,6 +216,7 @@ class AssistantPanel(tk.Toplevel):
         """The user's OK: runs exactly the steps that were shown."""
         if self.pending is None:
             return
+        self.set_review()
         (text, steps, ready), self.pending = self.pending, None
         self.last_task = (text, steps)
         self.set_busy(True)
@@ -183,7 +231,7 @@ class AssistantPanel(tk.Toplevel):
         """Declines the steps, or stops the video being made."""
         if self.video is not None:
             self.video.stop(PlanProblem("stopped by you, no video was saved"))
-        elif self.pending is not None:
+        elif self.pending is not None or self.poll_timer is not None:
             self.forget()
             self.message.set("Cancelled. Nothing was done.")
 
@@ -304,6 +352,10 @@ class AssistantPanel(tk.Toplevel):
         return NOT_YET, "placeholder: the 3-D video is not connected in this prototype"
 
     def destroy(self):
+        if self.poll_timer is not None:
+            self.after_cancel(self.poll_timer)
+        for variable, trace in self.review_traces:
+            variable.trace_remove("write", trace)
         if self.video is not None:
             self.video.stop(PlanProblem("closed"))  # the panel or the whole app is closing
         self.message.trace_remove("write", self.message_trace)
@@ -343,12 +395,15 @@ class AssistantPanel(tk.Toplevel):
         text = self.pick.get()
         if self.busy or not text:
             return
+        self.forget()
         try:
             steps = self.read_saved().get(text)
         except (ValueError, OSError) as e:
             self.message.set(f"The saved tasks could not be read: {e}")
             return
         self.propose(text, steps)
+        if self.pending is not None:
+            self.set_review(self.saved_selection, "Saved plan")
 
 
 if __name__ == "__main__":

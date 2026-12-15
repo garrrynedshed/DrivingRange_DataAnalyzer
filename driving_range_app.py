@@ -44,7 +44,7 @@ def open_file(path):
 class GolferDialog(tk.Toplevel):
     """Asks which golfer the data belongs to, recalls their past entries and records their handedness."""
 
-    def __init__(self, parent, store, suggested="", importing=True):
+    def __init__(self, parent, store, suggested="", importing=True, *, allow_add=False, save_count=0):
         super().__init__(parent)
         self.store, self.importing, self.result = store, importing, None
         self.rows, self.shown, self.known = [], None, False
@@ -91,7 +91,13 @@ class GolferDialog(tk.Toplevel):
 
         buttons = tk.Frame(self,bg=theme.BG)
         buttons.pack(fill="x", padx=pad, pady=(0, pad))
-        theme.button(buttons,TEXT["import_button" if importing else "load_button"],
+        if allow_add:
+            theme.button(buttons, "+ Add session", self.add_session).pack(side="left")
+        action = TEXT["import_button" if importing else "load_button"]
+        if save_count:
+            action = "Save to profile"
+            theme.label(buttons, f"{save_count} CSV file" + ("s" if save_count != 1 else ""), 13, False, theme.MUTED).pack(side="left")
+        theme.button(buttons,action,
                      self.ok,theme.GREEN,theme.WHITE).pack(side="right")
         theme.button(buttons,TEXT["cancel_button"],self.destroy).pack(side="right",padx=6)
         self.bind("<Escape>", lambda _e: self.destroy())
@@ -119,6 +125,10 @@ class GolferDialog(tk.Toplevel):
             self.info.config(text=TEXT["golfer_new"] if name else TEXT["golfer_hint"])
         self.known = bool(stored)
 
+    def add_session(self):
+        self.result = dict(add_session=True, golfer=self.name.get().strip())
+        self.destroy()
+
     def ok(self):
         name = self.name.get().strip()
         if not name:
@@ -132,8 +142,8 @@ class GolferDialog(tk.Toplevel):
         self.destroy()
 
 
-def ask_golfer(parent, store, suggested="", importing=True):
-    dialog = GolferDialog(parent, store, suggested, importing)
+def ask_golfer(parent, store, suggested="", importing=True, **options):
+    dialog = GolferDialog(parent, store, suggested, importing, **options)
     dialog.grab_set()
     parent.wait_window(dialog)
     return dialog.result
@@ -191,6 +201,7 @@ class App(tk.Tk):
         options.add_command(label=TEXT["menu_tick_analyses"], command=lambda: self.set_checks(True))
         options.add_command(label=TEXT["menu_untick_analyses"], command=lambda: self.set_checks(False))
         bar.add_cascade(label=TEXT["menu_file"], menu=file_menu)
+        bar.add_command(label="Golfer profile", command=self.open_profile)
         bar.add_cascade(label=TEXT["menu_options"], menu=options)
         design = tk.Menu(bar, tearoff=False)
         design.add_command(label=TEXT["menu_figma_link"], command=self.figma_link)
@@ -600,6 +611,7 @@ class App(tk.Tk):
 
     def show_graphs(self, items):
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+        from session_viewer import ReportToolbar
 
         win = tk.Toplevel(self)
         win.title(TEXT["viewer_title"])
@@ -612,15 +624,24 @@ class App(tk.Tk):
         menu.insert("end", *[label for label, _ in items])
         view = ttk.Frame(win)
         view.pack(side="left", fill="both", expand=True, padx=10, pady=10)
+        pages = {}
 
         def show(_event=None):
             sel = menu.curselection()
             if not sel:
                 return
             for w in view.winfo_children():
-                w.destroy()
-            canvas = FigureCanvasTkAgg(items[sel[0]][1], master=view)
-            NavigationToolbar2Tk(canvas, view).update()
+                w.pack_forget()
+            index = sel[0]
+            if index in pages:
+                pages[index].pack(fill="both", expand=True)
+                return
+            # Reuse the canvas and its navigation history when revisiting a graph.
+            pages[index] = frame = ttk.Frame(view)
+            frame.pack(fill="both", expand=True)
+            canvas = FigureCanvasTkAgg(items[index][1], master=frame)
+            toolbar = ReportToolbar if hasattr(canvas.figure, "analysis_data") else NavigationToolbar2Tk
+            toolbar(canvas, frame)
             canvas.get_tk_widget().pack(side="top", fill="both", expand=True)
             canvas.draw()
 

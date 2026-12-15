@@ -6,6 +6,12 @@ Double-click **Driving Range Analyzer.cmd** to open the session library. Choose 
 
 With an empty library, **Try sample replay** opens 12 synthetic shots. You can also start **Range Studio Demo.cmd** for sample data or **Open Range Studio.cmd** to preview saved sessions directly. All launchers use the Windows Python environment with Tk and the packages in requirements.txt.
 
+## Save sessions to a golfer profile
+
+In 3D Replay, choose **+ Add session** on the toolbar or in **Golfer profile**. Select one or more CSV files for the same golfer. Choose a saved golfer or enter a new name, check handedness, then click **Save to profile**. The session log and shot data are shared with Driving Range Analyzer. Reopen **Golfer profile** to see the saved dates, shot counts and clubs.
+
+Use **More > Preview CSV** to view a file without saving. Duplicate readings and conflicting start times are skipped and listed in the import summary.
+
 ## A one-minute tour
 
 1. Press F11 for full screen. Pick **Driver** in the shot list and choose shot 09. Press **Play**. Watch the ball land and roll to 240.4 yards.

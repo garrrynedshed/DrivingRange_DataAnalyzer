@@ -71,6 +71,119 @@ class Integration(unittest.TestCase):
         app.clear()
         self.assertFalse(app.ticked)
 
+    def test_golfer_profile_menu(self):
+        from app_interface import STORAGE
+        from driving_range_app import GolferDialog
+        from golfer_profiles import GolferStore
+        from graph_drivingRangeCorrelation import STORE_NAMES
+
+        bar = self.app.nametowidget(self.app['menu'])
+        self.assertEqual(bar.type('Golfer profile'), 'command')
+        viewer = self.app.replay()
+        viewer.geometry('1000x650')
+        self.app.update()
+        button = viewer.profile_button
+        for widget in button.master.winfo_children():
+            self.assertTrue(widget.winfo_ismapped())
+            self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth())
+        more = next(w for w in button.master.winfo_children() if isinstance(w, tk.Menubutton))
+        menu = more.nametowidget(more['menu'])
+        self.assertEqual(menu.type('Golfer profile…'), 'command')
+
+        def pick():
+            dialog = next(w for w in viewer.winfo_children() if isinstance(w, GolferDialog))
+            dialog.name.set('Test Golfer')
+            dialog.refresh()
+            dialog.ok()
+
+        with tempfile.TemporaryDirectory() as tmp, patch('range_studio.flight.PROFILE_ROOT', Path(tmp)):
+            with patch('range_studio.studio.messagebox.showinfo') as info:
+                button.invoke()
+                info.assert_called_once()
+            store = GolferStore(tmp, STORAGE['log_file'])
+            raw = self.demo[list(STORE_NAMES)]
+            for i in (0, 6):
+                with patch('golfer_profiles.read_session', return_value=raw.iloc[i:i+6]):
+                    store.save_entry('Test Golfer', 'left', f'{i}.csv')
+            def snapshot():
+                return {p:p.read_bytes() for p in Path(tmp).rglob('*.csv')}
+            before = snapshot()
+            viewer.after_idle(pick)
+            button.invoke()
+            self.assertEqual(viewer.frame.player.iloc[0], 'Test Golfer')
+            self.assertEqual(viewer.frame.source.iloc[0], '6.csv')
+            self.assertTrue(viewer.shots.lefty.all())
+            viewer.after_idle(pick)
+            menu.invoke('Golfer profile…')
+            self.assertEqual(len(viewer.sessions), 3)
+            self.assertEqual(snapshot(), before)
+
+    def test_add_sessions_to_profile(self):
+        from app_interface import STORAGE
+        from driving_range_app import GolferDialog
+        from golfer_profiles import GolferStore
+        from graph_drivingRangeCorrelation import STORE_NAMES
+        from range_studio.flight import load_sessions
+
+        viewer = self.app.replay()
+        viewer.update()
+
+        def respond(picker):
+            self.assertIsInstance(picker, GolferDialog)
+            if not picker.importing:
+                picker.add_session()
+                return
+            picker.name.set('Practice')
+            picker.refresh()
+            picker.hand.set('left')
+            picker.ok()
+
+        with tempfile.TemporaryDirectory() as tmp, patch('range_studio.studio.filedialog.askopenfilenames') as files, \
+                patch('range_studio.studio.messagebox.showinfo') as info, \
+                patch('range_studio.studio.messagebox.showwarning') as warning:
+            root = Path(tmp) / 'profiles'
+            self.enterContext(patch('range_studio.flight.PROFILE_ROOT', root))
+            paths = [Path(tmp) / f'{i}.csv' for i in (0, 4, 8)]
+            for i, path in enumerate(paths):
+                raw = self.demo.iloc[4*i:4*i+4][list(STORE_NAMES)].rename(columns=STORE_NAMES)
+                raw.to_csv(path, index=False, date_format='%m/%d/%y %I:%M:%S %p')
+            files.return_value = paths[1:]
+            with patch.object(viewer, 'wait_window', side_effect=lambda dialog: dialog.destroy()):
+                viewer.add_button.invoke()
+            self.enterContext(patch.object(viewer, 'wait_window', side_effect=respond))
+            self.assertFalse(root.exists())
+            viewer.add_button.invoke()
+            self.assertIn('Saved 2 sessions', info.call_args.args[1])
+            self.assertEqual(viewer.frame.source.iloc[0], '8.csv')
+            files.return_value = paths[:1]
+            viewer.profile_button.invoke()
+            self.assertEqual(viewer.frame.source.iloc[0], '0.csv')
+            self.assertEqual(len(viewer.sessions), 4)
+            store = GolferStore(root, STORAGE['log_file'])
+            self.assertEqual(store.log().sessions.tolist(), ['3'])
+            self.assertEqual(set(store.entries('Practice').source_name), {p.name for p in paths})
+            self.assertEqual(sum(map(len, store.load_sessions('Practice'))), 12)
+            reopened = load_sessions()
+            self.assertEqual(len(reopened), 3)
+            self.assertTrue(all(df.lefty.all() and (df.player == 'Practice').all() for df in reopened))
+            before = {p:p.read_bytes() for p in root.rglob('*.csv')}
+            viewer.add_button.invoke()
+            self.assertIn('already saved', warning.call_args.args[1])
+            conflict = Path(tmp) / 'conflict.csv'
+            raw['Carry Distance'] += 10
+            raw.to_csv(conflict, index=False, date_format='%m/%d/%y %I:%M:%S %p')
+            invalid = Path(tmp) / 'invalid.csv'
+            invalid.write_text('unrelated\n1\n')
+            files.return_value = [invalid, conflict]
+            viewer.add_button.invoke()
+            self.assertIn('invalid.csv', warning.call_args.args[1])
+            self.assertIn('already starts', warning.call_args.args[1])
+            files.return_value = paths[:1]
+            with patch('driving_range_app.ask_golfer', return_value=dict(golfer='Other', hand='right', entries=[])):
+                viewer.add_button.invoke()
+            self.assertIn('already saved for Practice', warning.call_args.args[1])
+            self.assertEqual(before, {p:p.read_bytes() for p in root.rglob('*.csv')})
+
     def test_filtered_export_scope_and_cancel(self):
         app=self.app
         viewer=app.replay()

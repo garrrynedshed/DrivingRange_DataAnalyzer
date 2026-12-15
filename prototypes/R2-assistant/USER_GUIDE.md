@@ -37,6 +37,8 @@ The app reads the Windows user variable `ANTHROPIC_API_KEY`. Restart the app aft
 3. Check the golfer, date and club under the recording step. **Shot count pending until replay loads** means the assistant still needs to check which shots can play. Scroll to review longer plans. **OK, do it** and **Cancel** stay at the bottom.
 4. Click **OK, do it** to start, or **Cancel** to say no ("Cancelled. Nothing was done.").
 
+To change the request or choose another saved task, click **Cancel** first. The inputs stay locked while the assistant prepares the steps and while you review them. A late reply cannot bring a cancelled plan back. A request already sent can still incur a charge.
+
 The screenshots below show the earlier video labels.
 
 ![The assistant window with the five steps listed and the OK, do it and Cancel buttons at the bottom](waiting_for_ok.png)

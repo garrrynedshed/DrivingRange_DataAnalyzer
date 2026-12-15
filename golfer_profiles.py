@@ -6,6 +6,7 @@
 """
 import re
 import shutil
+from tempfile import NamedTemporaryFile
 from datetime import datetime
 from pathlib import Path
 
@@ -31,7 +32,8 @@ def _now():
 
 
 class GolferStore:
-    def __init__(self, root, log_file):
+    def __init__(self, root, log_file, *, migrate_legacy=True):
+        self.migrate_legacy = migrate_legacy
         self.root = Path(root)
         self.log_path = self.root / log_file
 
@@ -58,6 +60,8 @@ class GolferStore:
 
     def _migrate(self, folder):
         """Folds the per-session copies kept by older versions into the golfer's single data file."""
+        if not self.migrate_legacy:
+            return
         gdir = self.root / folder
         entries = _read(gdir / ENTRIES_FILE, ENTRY_COLUMNS)
         if "stored_file" not in entries.columns:
@@ -78,8 +82,21 @@ class GolferStore:
     @staticmethod
     def _append(gdir, raw, start, source):
         path = gdir / DATA_FILE
-        to_store_frame(raw, start, source).to_csv(path, mode="a", header=not path.exists(), index=False,
-                                                  encoding="utf-8")
+        new = to_store_frame(raw, start, source)
+        if path.exists() and list(pd.read_csv(path, nrows=0)) != STORE_COLUMNS:
+            # Upgrade only on append. Keep legacy readings and any extra columns
+            # intact, leaving measurement flags blank for unverifiable history.
+            previous = _read(path, STORE_COLUMNS)
+            combined = pd.concat([previous, new], ignore_index=True)
+            with NamedTemporaryFile(dir=gdir, delete=False) as tmp:
+                staged = Path(tmp.name)
+            try:
+                combined.to_csv(staged, index=False, encoding="utf-8")
+                staged.replace(path)
+            finally:
+                staged.unlink(missing_ok=True)
+            return
+        new.to_csv(path, mode="a", header=not path.exists(), index=False, encoding="utf-8")
 
     def entries(self, name):
         folder = self._folder(name)
@@ -137,9 +154,10 @@ class GolferStore:
         log.to_csv(self.log_path, index=False, encoding="utf-8")
         return name, folder
 
-    def save_entry(self, name, hand, source):
+    def save_entry(self, name, hand, source, *, raw=None):
         """Adds the session to the golfer's combined data file; False if the same data is already stored."""
-        raw = read_session(source)
+        if raw is None:
+            raw = read_session(source)
         name, folder = self.ensure_golfer(name, hand)
         self._migrate(folder)
         gdir = self.root / folder

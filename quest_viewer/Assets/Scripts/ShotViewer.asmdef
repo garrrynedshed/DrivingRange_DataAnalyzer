@@ -1,0 +1,8 @@
+{
+    "name": "ShotViewer",
+    "references": [
+        "Unity.InputSystem",
+        "Unity.TextMeshPro",
+        "Unity.XR.OpenXR"
+    ]
+}

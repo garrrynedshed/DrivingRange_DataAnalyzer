@@ -332,6 +332,8 @@ View graphs or create PDF
 Session viewer
   -> driving_range_app.py gathers selected session DataFrames
   -> session_viewer.SessionViewer lists them and draws the report's pages for the ticked golfers, sessions and clubs
+  -> Hover over a point to read its details below the graph. Each tab has its own Matplotlib toolbar.
+  -> Choose Zoom and drag a rectangle, or Pan and drag to move. Home resets the view. Toggle the active tool off to pick shots.
   -> a click finds the nearest plotted shot and focuses the list, the statistics and every graph on it
   -> Remove shot writes to removed_shots.csv; the app and Range Studio leave those shots out through removed_shots.left_in
 

@@ -21,9 +21,11 @@ def load_sessions() -> list[pd.DataFrame]:
     sessions = []
     log = PROFILE_ROOT / STORAGE["log_file"]
     hands = {}
+    golfers = {}
     if log.is_file():
         profiles = pd.read_csv(log, dtype=str, keep_default_na=False)
         hands = dict(zip(profiles.folder, profiles.handedness))
+        golfers = dict(zip(profiles.folder, profiles.golfer))
     for path in sorted(PROFILE_ROOT.glob(f"*/{DATA_FILE}")):
         try:
             data = pd.read_csv(path, dtype=str, keep_default_na=False)
@@ -31,6 +33,8 @@ def load_sessions() -> list[pd.DataFrame]:
             continue
         for _, rows in data.groupby("Session Start", sort=False):
             raw = from_store_frame(rows)
+            if path.parent.name in golfers:
+                raw["player"] = golfers[path.parent.name]
             frame = finish_session(raw, rows["Source File"].iloc[0])
             sessions.append(frame.assign(lefty=hands.get(path.parent.name) == 'left'))
     return sorted(sessions, key=lambda frame: frame.date.min(), reverse=True)

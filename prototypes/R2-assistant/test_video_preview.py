@@ -28,6 +28,7 @@ def session(player, drivers=12):
     # The first Driver has no launch angle. The iron is playable but filtered out.
     return pd.DataFrame(dict(
         player=player, club=["Driver", "7 Iron"] + ["Driver"] * drivers,
+        shot_no=range(1, drivers + 3),
         date=pd.date_range("2026-05-10 09:00", periods=drivers + 2, freq="min"),
         launch=[None] + [11.0] * (drivers + 1), ball_speed=135.0, launch_dir=0.0,
         spin_sim=2500.0, axis_sim=0.0, total=200.0, distance=200.0,

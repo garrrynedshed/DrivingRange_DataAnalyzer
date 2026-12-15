@@ -36,6 +36,22 @@ prototypes/R1-video-export/sample.mp4
 board/
 prototypes/R2-assistant/saved_tasks.json
 
+# Meta documentation bundle (Meta copyright, rebuild with scripts/build_docs.py)
+.agents/skills/meta-quest-development/references/meta-quest-docs.md
+
+# Unity viewer: the exported shots are private golfer data (the rest Unity rebuilds by itself)
+quest_viewer/Assets/Resources/shots.json*
+quest_viewer/Assets/Resources/graphs*
+quest_viewer/Library/
+quest_viewer/Temp/
+quest_viewer/.utmp/
+quest_viewer/Logs/
+quest_viewer/UserSettings/
+quest_viewer/obj/
+quest_viewer/Builds/
+quest_viewer/*.csproj
+quest_viewer/*.sln*
+
 # Golfers' own data and reports stay on this computer (this repository is public)
 golfer_data/
 /*.csv

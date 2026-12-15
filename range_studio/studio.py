@@ -77,12 +77,17 @@ class Studio(tk.Toplevel):
                               activebackground='#20433f',activeforeground=WHITE,
                               takefocus=True,cursor='hand2',padx=10,pady=7)
         menu = tk.Menu(tools,tearoff=False,font=face(14))
+        menu.add_command(label='Golfer profile…',command=self.open_profile)
+        menu.add_command(label='Preview CSV…',command=self.import_csv)
         menu.add_command(label='Slow-motion impact…',command=self.show_impact)
         menu.add_command(label='Open saved video…',command=lambda:open_movie(self))
         menu.add_command(label='OpenShotGolf replay…',command=self.game_replay)
         tools.config(menu=menu)
         tools.pack(side='right')
-        button(top,'+  Open CSV',self.import_csv,'#20433f',WHITE).pack(side='right',padx=4)
+        self.add_button = button(top,'+  Add session',self.add_sessions,'#20433f',WHITE)
+        self.add_button.pack(side='right',padx=4)
+        self.profile_button = button(top,'Golfer profile',self.open_profile,'#20433f',WHITE)
+        self.profile_button.pack(side='right',padx=4)
         button(top,'Session analysis',self.analysis,'#20433f',WHITE).pack(side='right',padx=4)
 
         body = tk.Frame(self,bg=BG)
@@ -246,6 +251,121 @@ class Studio(tk.Toplevel):
         self.shots['lefty'] = lefty
         self.source.config(text='Hand affects analysis and club face')
         self.redraw_later(1)
+
+    def open_profile(self):
+        """Preview a saved golfer without migrating files or changing the library."""
+        from app_interface import STORAGE, TEXT
+        from driving_range_app import ask_golfer
+        from golfer_profiles import GolferStore
+        from range_studio.flight import PROFILE_ROOT
+
+        self.stop()
+        store = GolferStore(PROFILE_ROOT, STORAGE['log_file'], migrate_legacy=False)
+        try:
+            names = store.names()
+            if not names:
+                messagebox.showinfo(TEXT['no_profiles_title'],
+                    'Choose + Add session to create a golfer profile.', parent=self)
+                return
+            current = self.frame.player.iloc[0]
+            choice = ask_golfer(self, store, current if current in names else '', importing=False, allow_add=True)
+            if not choice:
+                return
+            if choice.get('add_session'):
+                self.add_sessions(choice['golfer'])
+                return
+            self.show_profile(store, choice)
+        except (OSError, ValueError, KeyError) as ex:
+            messagebox.showerror('Could not open golfer profile', str(ex), parent=self)
+
+    def show_profile(self, store, choice, preferred=()):
+        from app_interface import TEXT
+
+        names = store.names()
+        golfer = next((n for n in names if n.casefold() == choice['golfer'].casefold()),
+                      choice['golfer'])
+        lefty = choice['hand'] == 'left'
+        frames = store.load_sessions(golfer, choice['entries'])
+        existing = {(df.date.min(), len(df)): i for i, (df, _, _) in enumerate(self.sessions)
+                    if df.player.iloc[0] == golfer}
+        held = {(df.date.min(), len(df)): df for df in self.frames if df.player.iloc[0] == golfer}
+        first = None
+        # Show the newest added session even when importing older practice data.
+        for frame in sorted(reversed(frames), key=lambda df: df.date.min().strftime('%Y-%m-%d %H:%M:%S') not in preferred):
+            index = existing.get((frame.date.min(), len(frame)))
+            if index is None:
+                if (frame.date.min(), len(frame)) in held:  # every shot of it has been removed
+                    held[frame.date.min(), len(frame)]['lefty'] = lefty
+                    continue
+                if not self.add_frame(frame.assign(player=golfer, lefty=lefty)):
+                    continue
+                index = len(self.sessions) - 1
+            else:
+                df, shots, _ = self.sessions[index]
+                df['lefty'] = shots['lefty'] = lefty
+            if first is None:
+                first = index
+        if first is None:
+            removed = any(df.player.iloc[0] == golfer for df in self.frames)
+            messagebox.showinfo('Golfer profile', TEXT['all_shots_removed' if removed else 'replay_no_shots'], parent=self)
+        else:
+            self.load(first)
+
+    def add_sessions(self, suggested=None):
+        from app_interface import STORAGE
+        from driving_range_app import ask_golfer
+        from golfer_profiles import GolferStore
+        from graph_drivingRangeCorrelation import read_session, session_fingerprint
+        from range_studio.flight import PROFILE_ROOT
+
+        self.stop()
+        paths = filedialog.askopenfilenames(parent=self, title='Add sessions to a golfer profile',
+                                            filetypes=[('Shot data', '*.csv')])
+        if not paths:
+            return
+        pending, notes = [], []
+        for path in map(Path, paths):
+            try:
+                pending.append((path, read_session(path)))
+            except (OSError, ValueError, KeyError) as ex:
+                notes.append(f'{path.name}: {ex}')
+        if not pending:
+            messagebox.showwarning('No sessions added', '\n'.join(notes), parent=self)
+            return
+
+        saved = []
+        try:
+            preview = GolferStore(PROFILE_ROOT, STORAGE['log_file'], migrate_legacy=False)
+            if suggested is None:
+                current = self.frame.player.iloc[0]
+                suggested = current if current in preview.names() else ''
+            choice = ask_golfer(self, preview, suggested, save_count=len(pending))
+            if not choice:
+                return
+            store = GolferStore(PROFILE_ROOT, STORAGE['log_file'])
+            golfer = choice['golfer']
+            starts = set(store.entries(golfer).session_start)
+            for path, raw in pending:
+                hit = store.recorded(session_fingerprint(raw))
+                if hit:
+                    notes.append(f"{path.name}: already saved for {hit['golfer']} ({hit['session_start']}).")
+                    continue
+                start = raw.date.min().strftime('%Y-%m-%d %H:%M:%S')
+                if start in starts:
+                    notes.append(f'{path.name}: a different session already starts at {start}.')
+                    continue
+                if store.save_entry(golfer, choice['hand'], path, raw=raw):
+                    saved.append(start)
+                    starts.add(start)
+            if saved:
+                choice['entries'].extend(saved)
+                self.show_profile(store, choice, saved)
+        except (OSError, ValueError, KeyError) as ex:
+            notes.append(str(ex))
+        noun = 'session' if len(saved) == 1 else 'sessions'
+        summary = f"Saved {len(saved)} {noun} to {choice['golfer']}'s log." if saved else 'No sessions added.'
+        notify = messagebox.showwarning if notes else messagebox.showinfo
+        notify('Session log', '\n'.join([summary, *notes]), parent=self)
 
     def import_csv(self):
         from app_interface import TEXT

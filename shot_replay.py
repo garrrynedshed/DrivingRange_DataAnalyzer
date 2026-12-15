@@ -66,6 +66,7 @@ class CheckTree(ttk.Frame):
     def __init__(self, parent, height, on_change):
         super().__init__(parent)
         self.on_change, self.off, self.open, self.groups = on_change, set(), set(), []
+        self.show_counts = False
         self.canvas = tk.Canvas(self, height=height, highlightthickness=0,
                                 background=ttk.Style().lookup("TFrame", "background") or "white")
         scroll = ttk.Scrollbar(self, command=self.canvas.yview)
@@ -95,8 +96,11 @@ class CheckTree(ttk.Frame):
                 g["arrow"] = ttk.Label(g["row"], width=2, cursor="hand2", text="\u25be" if key in self.open else "\u25b8")
                 g["arrow"].pack(side="left")
                 g["arrow"].bind("<Button-1>", lambda _e, g=g: self.toggle_open(g))
-            ttk.Checkbutton(g["row"], text=label, variable=g["var"],
-                            command=lambda g=g: self.group_clicked(g)).pack(side="left")
+            control = ttk.Checkbutton(g["row"], text=label, variable=g["var"],
+                                      command=lambda g=g: self.group_clicked(g))
+            control.pack(side="left")
+            if kids and self.show_counts:
+                g["count_control"] = control
             if kids:
                 g["body"] = ttk.Frame(self.inner)
                 for child, text in kids:
@@ -120,9 +124,16 @@ class CheckTree(ttk.Frame):
     @staticmethod
     def sync(g):
         on = sum(v.get() for v in g["kids"].values())
-        g["var"].set(1 if on == len(g["kids"]) else 0 if on == 0 else -1)  # -1 shows the mixed state
+        total = len(g["kids"])
+        g["var"].set(1 if on == total else 0 if on == 0 else -1)
+        if "count_control" in g:
+            # The Windows theme can draw mixed and empty checkboxes identically.
+            dash = "– " if 0 < on < total else ""
+            g["count_control"].configure(text=f"{dash}{g['key']}  ({on} of {total} selected)")
 
     def record(self, g):
+        if g["kids"]:
+            self.sync(g)
         pairs = g["kids"].items() if g["kids"] else [(g["key"], g["var"])]
         for key, var in pairs:
             self.off.add(key) if var.get() == 0 else self.off.discard(key)
@@ -135,7 +146,6 @@ class CheckTree(ttk.Frame):
         self.on_change()
 
     def kid_clicked(self, g):
-        self.sync(g)
         self.record(g)
         self.on_change()
 
@@ -190,6 +200,12 @@ class ReplayWindow(tk.Toplevel):
         self.tree_golfers = self.make_panel(top, 0, TEXT["replay_golfers"], self.on_golfers)
         self.tree_sessions = self.make_panel(top, 1, TEXT["replay_sessions"], self.on_sessions)
         self.tree_clubs = self.make_panel(top, 2, TEXT["replay_clubs"], self.on_clubs)
+        if self.model is not None:  # SessionViewer reuses these lists without a flight model.
+            self.tree_clubs.show_counts = True
+            # The equal-width canvas requests exceed a narrow window. Let the
+            # shorter golfer column absorb more of the shrinkage than the count.
+            top.columnconfigure(0, weight=3)
+            top.columnconfigure(2, weight=1, minsize=270)
         self.tree_golfers.set_items([(g, g, []) for g in self.golfers])
         self.refresh_sessions()
 
